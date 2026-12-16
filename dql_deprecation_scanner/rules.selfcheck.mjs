@@ -52,6 +52,11 @@ const cleanSnippets = [
   "dt.smartscape_source.type",
   "fields entity.name = name",
   "fields entityId = id",
+  // Left-boundary guards: property/identifier access must not look like a classic construct.
+  "result.runs[0]", // JS-style access, not the classic runs[...] relationship field
+  "context.belongs_to[0]", // dotted access, not belongs_to[...]
+  "runscan[0]", // substring "runs" inside a longer word
+  "xdt.entity.host", // dt.entity. inside a longer identifier
 ];
 
 for (const snippet of cleanSnippets) {

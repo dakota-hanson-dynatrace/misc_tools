@@ -49,7 +49,7 @@ dtctl exec function -f scanner.js --payload '{"dryRun":true}' --check-scopes   #
 dtctl exec function -f scanner.js --payload '{"dryRun":true}'                 # local dry-run, no ingest
 dtctl apply -f scanner.workflow.yaml --write-id --plain                       # first apply: creates + stamps id into file
 dtctl apply -f findings.dashboard.yaml --write-id --share-environment read --plain
-dtctl exec workflow <id> --wait --show-results --timeout 3m --plain
+dtctl exec workflow <id> --timeout 4m --plain                                  # waits by default (--wait was removed; use --no-wait to return immediately)
 dtctl logs workflow-execution <execution-id> --plain
 dtctl query 'fetch bizevents | filter event.provider == "dql.deprecation.scanner" | summarize count(), by:{event.type}' -o json --plain
 ```
@@ -106,6 +106,33 @@ skill documents the JS sandbox (what's available, what isn't, the SDK catalog).
    snippet's end, making the finding look unactionable/unverifiable. `snippetAround()`
    fixes this by `exec`-ing the rule's regex and windowing `SNIPPET_RADIUS` chars on
    either side of `match.index`.
+10. **The scanner will flag ITSELF unless excluded.** Its own workflow contains `scanner.js`
+    verbatim (every RULE pattern appears as a string literal) and its own dashboard banner
+    contains `entityName()` etc. in prose — so without a guard every run reports both as
+    findings and inflates the totals. `scanContent` skips any artifact whose JSON contains
+    the `SELF_MARKER` sentinel (`"dql.deprecation.scanner"`), which appears in the scanner's
+    own workflow (its script) and dashboard (the tile filters) and in no customer artifact.
+    If you rename the provider, keep `SELF_MARKER` equal to it.
+11. **All three list calls needed pagination except workflows.** `documentsClient.listDocuments`
+    returns one naive page of ~20 and a `nextPageKey`; advance it with **`pageKey`
+    (camelCase)** — `page-key` (kebab) is silently ignored and would infinite-loop. A real
+    tenant had 237 dashboards; the un-paginated first cut scanned only 20. Settings v2
+    paginates via `nextPageKey` (which must be sent **alone** — all other query params are
+    ignored once it's set). `workflowsClient.getWorkflows({})` returns `{count, results}`
+    with every workflow and **no** pagination, so it's left as a single call.
+12. **A content-fetch failure is a scan gap, not a finding.** Earlier these were pushed into
+    the findings array with `ruleId: "scanError"`, so they counted in `total_findings` /
+    `artifacts_affected` and showed in the detail table. Collectors now return
+    `{findings, errors}`; errors feed only `scan.collector_errors` on the summary event.
+13. **`\b` is the wrong boundary for DQL identifiers.** `\b(runs)\s*\[` false-positives on
+    JS/property access like `foo.runs[0]` because `\b` is satisfied after a dot; likewise
+    a bare `dt\.entity\.` matches inside `xdt.entity.host`. Both rules use a negative
+    lookbehind (`(?<![.\w])` / `(?<![\w.])`) instead. The self-check has clean snippets for
+    each (`result.runs[0]`, `xdt.entity.host`) so a regression fails `node rules.selfcheck.mjs`.
+14. **The deployed workflow runs under the owner's scopes, not your `dtctl` token.** A
+    `dryRun` under your token can read more artifacts than the scheduled run if the owner
+    lacks `document:documents:admin`. The gap surfaces as `scan.collector_errors > 0` on the
+    summary bizevent, not as a hard failure.
 
 ## Verification approach
 
@@ -122,13 +149,19 @@ round-tripping:
 - Real (non-dry) run — confirmed batched bizevent ingest lands correctly in Grail
   (`fetch bizevents | summarize count(), by:{event.type}` matched the in-process finding
   count exactly).
-- `scanner.workflow.yaml` applied and triggered via `dtctl exec workflow ... --wait
-  --show-results`, execution reached `SUCCESS`, and the resulting bizevents showed up as
-  a distinct, later `scan.run.id` — confirming it works as an actual deployed workflow
-  task, not just via `dtctl exec function`.
+- `scanner.workflow.yaml` applied and triggered via `dtctl exec workflow <id> --timeout
+  4m --plain` (waits by default), execution reached `SUCCESS`, and the resulting bizevents
+  showed up as a distinct, later `scan.run.id` — confirming it works as an actual deployed
+  workflow task, not just via `dtctl exec function`.
 - `findings.dashboard.yaml` applied, and every tile's DQL re-run directly via `dtctl
   query` against live data before and after the workflow-triggered run, confirming the
   "latest run" tiles track the newest run automatically.
+
+All of the above was re-run after the accuracy-review fixes (gotchas 10-14): the post-fix
+deployed run reported 1281 findings across 128 artifacts with `scan.collector_errors: 0`
+and `scan.ingest_errors: 0`, the finding-event count in Grail matched `scan.total_findings`
+exactly (after a ~1-2 min ingest lag), and the scanner's own workflow and dashboard were
+absent from the findings.
 
 ## Where to pick this up
 

@@ -9,7 +9,9 @@ classic-topology DQL constructs embedded in their stored JSON/config — things 
 relationship bracket fields (`belongs_to[...]`, `runs[...]`, etc.), the old event
 parallel arrays (`affected_entity_ids`/`types`, `related_entity_ids`/`types`), the old
 Smartscape id arrays (`smartscape.affected_entity.ids`/`.types`), `dt.source_entity.type`,
-and `id_classic` used outside a lookup predicate. Each hit is deprecated in favor of
+and `id_classic` (flagged as *informational* — presence only; a regex can't tell a valid
+`in(id_classic, {...})` lookup predicate from an output/join misuse, so verify by hand).
+Each hit is deprecated in favor of
 Smartscape on Grail (`smartscapeNodes`, `getNodeName()`, `dt.smartscape.*`). Every
 finding is reported as a Grail bizevent, plus one run-summary bizevent per scan, so a
 companion dashboard (built separately) can show the customer exactly where deprecated
@@ -37,6 +39,12 @@ A missing scope on a customer tenant usually means the deploying token/app needs
 interactive re-grant (`dtctl auth login`), not a token re-store — OAuth scopes can't be
 silently escalated.
 
+Note on the deployed workflow's identity: when the workflow runs on its schedule, its
+permissions come from the workflow owner/actor, not from the `dtctl` token you dry-ran
+with. A dry-run under your token can succeed while the scheduled run reads fewer artifacts
+if the owner lacks `document:documents:admin`. The run-summary bizevent records
+`scan.collector_errors` to make that gap visible.
+
 ## Deploy steps
 
 1. Point `dtctl` at the target tenant:
@@ -49,28 +57,24 @@ silently escalated.
    ```bash
    dtctl exec function -f scanner.js --payload '{"dryRun":true}'
    ```
-4. Apply the workflow (a single `dynatrace.automations:run-javascript` task running
-   `scanner.js`, weekly cron trigger + on-demand). `--write-id` stamps the new resource's
-   id back into the file so the *next* apply updates in place instead of creating a
-   duplicate:
+4. Apply the workflow (`scanner.workflow.yaml` embeds `scanner.js` verbatim in its
+   Run-JavaScript task). `--write-id` stamps the created id back into the file so re-applies
+   update in place rather than creating duplicates:
    ```bash
    dtctl apply -f scanner.workflow.yaml --write-id --plain
    ```
-5. Apply the findings dashboard, same `--write-id` pattern. Dashboards are private to the
-   deploying user unless explicitly shared — `isPrivate: false` in the YAML is **not**
-   enough on its own, so also pass `--share-environment read` (idempotent; safe to repeat
-   on every re-apply):
+   If you edit `scanner.js`, re-embed it before applying (the script is duplicated by hand):
    ```bash
-   dtctl apply -f findings.dashboard.yaml --write-id --share-environment read --plain
+   # keep the YAML header through "script: |", re-indent scanner.js 8 spaces beneath it
    ```
-   (On the reference tenant this dashboard was shared manually instead — `--share-environment
-   read` is the documented reproducible equivalent used by this repo's other integrations,
-   not independently re-confirmed against that tenant's share state.)
-6. Trigger once to confirm the deployed workflow runs clean end-to-end (don't rely on the
-   cron alone for first verification):
+5. Apply the findings dashboard (authored separately from the scanner; both live here):
    ```bash
-   dtctl exec workflow <id> --wait --show-results --timeout 3m --plain
-   dtctl logs workflow-execution <execution-id> --plain
+   dtctl apply -f findings.dashboard.yaml --write-id --plain
+   ```
+6. Trigger one run and confirm it reaches SUCCESS and that bizevents land:
+   ```bash
+   dtctl exec workflow <workflow-id> --timeout 4m --plain   # waits by default
+   dtctl query 'fetch bizevents, from:now()-30m | filter event.provider == "dql.deprecation.scanner" | summarize count(), by:{event.type}' --plain
    ```
 
 ## Re-pointing at another tenant

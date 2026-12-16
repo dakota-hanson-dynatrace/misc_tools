@@ -30,6 +30,11 @@ tasks:
         import { documentsClient } from "@dynatrace-sdk/client-document";
         import { workflowsClient } from "@dynatrace-sdk/client-automation";
 
+        // Sentinel that appears in the scanner's own workflow (its script) and its findings
+        // dashboard (the tile filters), and in no legitimate customer artifact. Used both as the
+        // bizevent provider and to skip the scanner's own artifacts so it never self-flags.
+        const SELF_MARKER = "dql.deprecation.scanner";
+
         // ---------------------------------------------------------------------------
         // Ruleset: deprecated construct -> Smartscape replacement.
         // Order matters only for readability; each rule is tested independently.
@@ -60,15 +65,18 @@ tasks:
           {
             id: "dt.entity",
             label: "dt.entity.* (classic entity type)",
-            // dt.entity.<word>, optionally backtick-quoted, as a dimension/fetch source
-            regex: /`?dt\.entity\.[a-zA-Z_][a-zA-Z0-9_]*`?/,
+            // dt.entity.<word>, optionally backtick-quoted, as a dimension/fetch source.
+            // Left-boundary guard so it won't fire inside a longer identifier (e.g. xdt.entity.host).
+            regex: /(?<![\w.])`?dt\.entity\.[a-zA-Z_][a-zA-Z0-9_]*`?/,
             confidence: "high",
             replacement: "Use smartscapeNodes <TYPE> for pure entity lists, or dt.smartscape.* dimensions in signal queries.",
           },
           {
             id: "classicRelationshipField",
             label: "classic relationship field (belongs_to[...]/runs[...]/instance_of[...]/clustered_by[...])",
-            regex: /\b(belongs_to|runs|instance_of|clustered_by)\s*\[/,
+            // Left-boundary guard (not \b): \b is satisfied after a dot, so plain \b would
+            // false-positive on JS/property access like foo.runs[0].
+            regex: /(?<![.\w])(belongs_to|runs|instance_of|clustered_by)\s*\[/,
             confidence: "medium",
             replacement: "Use traverse, smartscapeEdges, or references[...] (static edges only).",
           },
@@ -95,8 +103,9 @@ tasks:
           },
           {
             id: "idClassicOutput",
-            label: "id_classic used outside a smartscapeNodes lookup predicate",
-            // flag id_classic generally; it's only valid inside a `smartscapeNodes ... filter in(id_classic, ...)` lookup
+            label: "id_classic present (verify it's only inside a smartscapeNodes lookup predicate)",
+            // A plain \bid_classic\b can't tell a legit lookup predicate (in(id_classic, {...}))
+            // from an output/join misuse, so this is informational: it flags presence for review.
             regex: /\bid_classic\b/,
             confidence: "informational",
             replacement: "id_classic is a temporary migration aid: valid only inside a smartscapeNodes lookup predicate, not as an output/join field.",
@@ -156,6 +165,9 @@ tasks:
         export function scanContent(content, artifact) {
           const findings = [];
           const seen = new Set();
+          // Skip the scanner's own workflow/dashboard: their content necessarily contains the
+          // provider sentinel and every RULE pattern (as string literals), so they would self-flag.
+          if (JSON.stringify(content).includes(SELF_MARKER)) return findings;
           for (const { path, value } of walkStrings(content)) {
             for (const rule of RULES) {
               if (rule.regex.test(value)) {
@@ -201,64 +213,62 @@ tasks:
         /** Collector: dashboards + notebooks via the Document service (admin access = all owners). */
         async function collectDocumentFindings(type) {
           const findings = [];
-          let documents;
-          try {
-            documents = await documentsClient.listDocuments({
-              filter: `type=='${type}'`,
-              "admin-access": true,
-            });
-          } catch (err) {
-            return { findings, error: `listDocuments(${type}): ${err?.message || err}` };
-          }
-
-          for (const doc of documents.documents || []) {
-            let content;
+          const errors = [];
+          // listDocuments returns one naive page (20) plus nextPageKey — loop via `pageKey`
+          // (camelCase; `page-key` is silently ignored) or large tenants are scanned in part.
+          let pageKey;
+          do {
+            let page;
             try {
-              const raw = await documentsClient.downloadDocumentContent({
-                id: doc.id,
-                "admin-access": true,
-              });
-              // downloadDocumentContent resolves to a _Binary wrapper whose `.data` is a
-              // ReadableStream, not a string/Buffer — Response(...).text() drains it.
-              const text = await new Response(raw.data).text();
-              content = JSON.parse(text);
+              const args = { filter: `type=='${type}'`, "admin-access": true };
+              if (pageKey) args.pageKey = pageKey;
+              page = await documentsClient.listDocuments(args);
             } catch (err) {
-              findings.push({
-                artifactType: type,
-                artifactId: doc.id,
-                artifactName: doc.name,
-                owner: doc.owner || null,
-                location: "(content fetch failed)",
-                ruleId: "scanError",
-                ruleLabel: "scan error",
-                confidence: "n/a",
-                snippet: String(err?.message || err).slice(0, 300),
-                replacement: "",
-                deepLink: deepLinkFor(type, doc.id),
-              });
-              continue;
+              errors.push(`listDocuments(${type}): ${err?.message || err}`);
+              break;
             }
 
-            const artifactMeta = {
-              type,
-              id: doc.id,
-              name: doc.name,
-              owner: doc.owner,
-              deepLink: deepLinkFor(type, doc.id),
-            };
-            findings.push(...scanContent(content, artifactMeta));
-          }
-          return { findings };
+            for (const doc of page.documents || []) {
+              let content;
+              try {
+                const raw = await documentsClient.downloadDocumentContent({
+                  id: doc.id,
+                  "admin-access": true,
+                });
+                // downloadDocumentContent resolves to a _Binary wrapper whose `.data` is a
+                // ReadableStream, not a string/Buffer — Response(...).text() drains it.
+                const text = await new Response(raw.data).text();
+                content = JSON.parse(text);
+              } catch (err) {
+                // A per-document read failure is a scan gap, not a finding — keep it out of
+                // the findings count and surface it via the summary's collector-error total.
+                errors.push(`downloadDocumentContent(${type} ${doc.id} "${doc.name}"): ${err?.message || err}`);
+                continue;
+              }
+
+              const artifactMeta = {
+                type,
+                id: doc.id,
+                name: doc.name,
+                owner: doc.owner,
+                deepLink: deepLinkFor(type, doc.id),
+              };
+              findings.push(...scanContent(content, artifactMeta));
+            }
+            pageKey = page.nextPageKey;
+          } while (pageKey);
+          return { findings, errors };
         }
 
-        /** Collector: workflows via the Automation API. getWorkflows already inlines `tasks`. */
+        /** Collector: workflows via the Automation API. getWorkflows returns all workflows
+         *  ({count, results}, no pagination) and already inlines `tasks`. */
         async function collectWorkflowFindings() {
           const findings = [];
           let list;
           try {
             list = await workflowsClient.getWorkflows({});
           } catch (err) {
-            return { findings, error: `getWorkflows: ${err?.message || err}` };
+            return { findings, errors: [`getWorkflows: ${err?.message || err}`] };
           }
           for (const w of list.results || []) {
             const artifactMeta = {
@@ -268,11 +278,11 @@ tasks:
               owner: w.owner || null,
               deepLink: deepLinkFor("workflow", w.id),
             };
-            // scan task definitions only (not the whole workflow — avoids noise from
-            // unrelated metadata fields like modificationInfo timestamps)
-            findings.push(...scanContent(w.tasks || {}, artifactMeta));
+            // Scan tasks and trigger (event/Davis triggers carry DQL too); skip the rest of the
+            // workflow to avoid noise from metadata like modificationInfo timestamps.
+            findings.push(...scanContent({ tasks: w.tasks, trigger: w.trigger }, artifactMeta));
           }
-          return { findings };
+          return { findings, errors: [] };
         }
 
         /**
@@ -282,35 +292,44 @@ tasks:
          */
         async function collectSettingsFindings(schemaId, artifactType) {
           const findings = [];
-          let objects;
-          try {
-            const res = await fetch(
-              `/platform/classic/environment-api/v2/settings/objects?schemaIds=${encodeURIComponent(schemaId)}&fields=objectId,value,summary`
-            );
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const body = await res.json();
-            objects = body.items || [];
-          } catch (err) {
-            return { findings, error: `settings(${schemaId}): ${err?.message || err}` };
-          }
-          for (const obj of objects) {
-            const artifactMeta = {
-              type: artifactType,
-              id: obj.objectId,
-              name: obj.summary || obj.objectId,
-              owner: null,
-              deepLink: deepLinkFor(artifactType, obj.objectId),
-            };
-            findings.push(...scanContent(obj.value || {}, artifactMeta));
-          }
-          return { findings };
+          const errors = [];
+          const base = `/platform/classic/environment-api/v2/settings/objects?schemaIds=${encodeURIComponent(schemaId)}&fields=objectId,value,summary`;
+          // Settings v2 paginates: follow nextPageKey (which must be sent alone — all other query
+          // params are ignored once it is set) until exhausted.
+          let nextPageKey;
+          do {
+            let body;
+            try {
+              const url = nextPageKey
+                ? `/platform/classic/environment-api/v2/settings/objects?nextPageKey=${encodeURIComponent(nextPageKey)}`
+                : base;
+              const res = await fetch(url);
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              body = await res.json();
+            } catch (err) {
+              errors.push(`settings(${schemaId}): ${err?.message || err}`);
+              break;
+            }
+            for (const obj of body.items || []) {
+              const artifactMeta = {
+                type: artifactType,
+                id: obj.objectId,
+                name: obj.summary || obj.objectId,
+                owner: null,
+                deepLink: deepLinkFor(artifactType, obj.objectId),
+              };
+              findings.push(...scanContent(obj.value || {}, artifactMeta));
+            }
+            nextPageKey = body.nextPageKey;
+          } while (nextPageKey);
+          return { findings, errors };
         }
 
         const SLO_SCHEMA = "builtin:monitoring.slo";
         const ANOMALY_DETECTOR_SCHEMA = "builtin:davis.anomaly-detectors"; // DQL-based detectors only;
         // builtin:anomaly-detection.metric-events (legacy static-threshold events) carries no DQL.
 
-        const BIZEVENT_PROVIDER = "dql.deprecation.scanner";
+        const BIZEVENT_PROVIDER = SELF_MARKER;
         const INGEST_PATH = "/platform/classic/environment-api/v2/bizevents/ingest";
         // The ingest endpoint accepts a JSON array as one batched request (confirmed: each array
         // element lands as its own bizevent). Keep batches well under the 5 MB/request limit.
@@ -372,6 +391,9 @@ tasks:
                 "scan.total_findings": summary.totalFindings,
                 "scan.artifacts_affected": summary.artifactsAffected,
                 "scan.collector_errors": summary.errors.length,
+                // Count of finding-batch ingest failures before this summary was sent. When > 0 the
+                // finding-level tiles undercount vs scan.total_findings — the mismatch is expected.
+                "scan.ingest_errors": errors.length,
               },
             ]);
           } catch (err) {
@@ -386,27 +408,27 @@ tasks:
           const errors = [];
 
           for (const type of ["dashboard", "notebook"]) {
-            const { findings, error } = await collectDocumentFindings(type);
+            const { findings, errors: collErrors } = await collectDocumentFindings(type);
             allFindings.push(...findings);
-            if (error) errors.push(error);
+            errors.push(...collErrors);
           }
 
           {
-            const { findings, error } = await collectWorkflowFindings();
+            const { findings, errors: collErrors } = await collectWorkflowFindings();
             allFindings.push(...findings);
-            if (error) errors.push(error);
+            errors.push(...collErrors);
           }
 
           {
-            const { findings, error } = await collectSettingsFindings(SLO_SCHEMA, "slo");
+            const { findings, errors: collErrors } = await collectSettingsFindings(SLO_SCHEMA, "slo");
             allFindings.push(...findings);
-            if (error) errors.push(error);
+            errors.push(...collErrors);
           }
 
           {
-            const { findings, error } = await collectSettingsFindings(ANOMALY_DETECTOR_SCHEMA, "anomaly-detector");
+            const { findings, errors: collErrors } = await collectSettingsFindings(ANOMALY_DETECTOR_SCHEMA, "anomaly-detector");
             allFindings.push(...findings);
-            if (error) errors.push(error);
+            errors.push(...collErrors);
           }
 
           const summary = {
@@ -430,4 +452,3 @@ tasks:
           const result = await runScan(payload || {});
           return result;
         }
-
