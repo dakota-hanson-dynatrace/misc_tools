@@ -1,0 +1,5 @@
+{
+  "name": "dql-deprecation-scanner",
+  "private": true,
+  "type": "module"
+}

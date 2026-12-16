@@ -1,0 +1,221 @@
+name: "Deprecated DQL Usage"
+type: dashboard
+isPrivate: false
+content:
+  settings:
+    defaultTimeframe:
+      enabled: true
+      value:
+        from: now()-2h
+        to: now()
+  layouts:
+    "1": { x: 0, "y": 0, w: 24, h: 4 }
+    "2": { x: 0, "y": 4, w: 8, h: 3 }
+    "3": { x: 8, "y": 4, w: 8, h: 3 }
+    "4": { x: 16, "y": 4, w: 8, h: 3 }
+    "5": { x: 0, "y": 7, w: 12, h: 7 }
+    "6": { x: 12, "y": 7, w: 12, h: 7 }
+    "7": { x: 0, "y": 14, w: 24, h: 9 }
+    "8": { x: 0, "y": 23, w: 24, h: 6 }
+  tiles:
+    "1":
+      title: ""
+      type: markdown
+      content: |-
+        ## Deprecated DQL Usage
+
+        This dashboard tracks dashboards, notebooks, workflows, SLOs, and anomaly detectors that use **classic or Grail-early DQL constructs** — `entityName()`, `dt.entity.*`, `classicEntitySelector()`, and related patterns — now deprecated in favor of **Smartscape on Grail**.
+
+        Each finding comes from a scan run identified by `scan.run.id`. Tiles marked **(latest run)** reflect only the most recent scan; the trend chart at the bottom tracks total findings across every historical run so you can see remediation progress (a burn-down) over time.
+
+        [Transition queries from classic topology to Smartscape on Grail →](https://docs.dynatrace.com/latest/operate/smartscape-on-grail/transition-queries-from-classic-topology)
+
+    "2":
+      title: "Total findings (latest run)"
+      type: data
+      query: |-
+        fetch bizevents, from:now()-180d
+        | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
+        | sort timestamp desc
+        | limit 1
+        | fieldsAdd total_findings = `scan.total_findings` * 1.0
+        | fields total_findings
+      visualization: singleValue
+      visualizationSettings:
+        autoSelectVisualization: false
+        singleValue:
+          recordField: total_findings
+          labelMode: none
+      davis:
+        enabled: false
+        davisVisualization:
+          isAvailable: true
+
+    "3":
+      title: "Artifacts affected (latest run)"
+      type: data
+      query: |-
+        fetch bizevents, from:now()-180d
+        | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
+        | sort timestamp desc
+        | limit 1
+        | fieldsAdd artifacts_affected = `scan.artifacts_affected` * 1.0
+        | fields artifacts_affected
+      visualization: singleValue
+      visualizationSettings:
+        autoSelectVisualization: false
+        singleValue:
+          recordField: artifacts_affected
+          labelMode: none
+      davis:
+        enabled: false
+        davisVisualization:
+          isAvailable: true
+
+    "4":
+      title: "High-confidence findings (latest run)"
+      type: data
+      query: |-
+        fetch bizevents, from:now()-180d
+        | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
+        | filter `scan.run.id` in [
+            fetch bizevents, from:now()-180d
+            | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
+            | sort timestamp desc
+            | limit 1
+            | fields `scan.run.id`
+          ]
+        | filter `finding.confidence` == "high"
+        | summarize c = count()
+        | fieldsAdd high_confidence = c * 1.0
+        | fields high_confidence
+      visualization: singleValue
+      visualizationSettings:
+        autoSelectVisualization: false
+        singleValue:
+          recordField: high_confidence
+          labelMode: none
+          colorThresholdTarget: background
+        coloring:
+          colorRules:
+            - { colorMode: custom-color, comparator: ">", customColor: { Default: "var(--dt-colors-charts-status-ideal-default, #2f6863)" }, field: high_confidence, value: -1 }
+            - { colorMode: custom-color, comparator: ">", customColor: { Default: "var(--dt-colors-charts-status-critical-default, #c4233b)" }, field: high_confidence, value: 0 }
+      davis:
+        enabled: false
+        davisVisualization:
+          isAvailable: true
+
+    "5":
+      title: "Findings by construct (latest run)"
+      type: data
+      query: |-
+        fetch bizevents, from:now()-180d
+        | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
+        | filter `scan.run.id` in [
+            fetch bizevents, from:now()-180d
+            | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
+            | sort timestamp desc
+            | limit 1
+            | fields `scan.run.id`
+          ]
+        | summarize findings = count(), by: { construct = `finding.rule_id` }
+        | sort findings desc
+      visualization: categoricalBarChart
+      visualizationSettings:
+        autoSelectVisualization: false
+        chartSettings:
+          legend:
+            hidden: true
+      davis:
+        enabled: false
+        davisVisualization:
+          isAvailable: true
+
+    "6":
+      title: "Findings by artifact type (latest run)"
+      type: data
+      query: |-
+        fetch bizevents, from:now()-180d
+        | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
+        | filter `scan.run.id` in [
+            fetch bizevents, from:now()-180d
+            | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
+            | sort timestamp desc
+            | limit 1
+            | fields `scan.run.id`
+          ]
+        | summarize findings = count(), by: { artifact_type = `artifact.type` }
+        | sort findings desc
+      visualization: categoricalBarChart
+      visualizationSettings:
+        autoSelectVisualization: false
+        chartSettings:
+          legend:
+            hidden: true
+      davis:
+        enabled: false
+        davisVisualization:
+          isAvailable: true
+
+    "7":
+      title: "Findings detail (latest run)"
+      type: data
+      query: |-
+        fetch bizevents, from:now()-180d
+        | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
+        | filter `scan.run.id` in [
+            fetch bizevents, from:now()-180d
+            | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
+            | sort timestamp desc
+            | limit 1
+            | fields `scan.run.id`
+          ]
+        // ponytail: fixed rank map instead of a lookup table — ceiling is the 4 known confidence values; add a case if a new one ships
+        | fieldsAdd confidence_rank = if(`finding.confidence` == "high", 1,
+            else: if(`finding.confidence` == "medium", 2,
+            else: if(`finding.confidence` == "informational", 3, else: 4)))
+        | fieldsAdd Artifact = if(isNotNull(`artifact.deep_link`), concat("[", `artifact.name`, "](", `artifact.deep_link`, ")"), else: `artifact.name`)
+        | sort confidence_rank asc, `artifact.type` asc
+        | fields Artifact,
+                 Type = `artifact.type`,
+                 Owner = `artifact.owner`,
+                 Construct = `finding.rule_label`,
+                 Confidence = `finding.confidence`,
+                 Location = `finding.location`,
+                 Snippet = `finding.snippet`,
+                 Replacement = `finding.replacement`
+      visualization: table
+      visualizationSettings:
+        autoSelectVisualization: false
+        table:
+          linewrapEnabled: true
+          rowDensity: comfortable
+          columnWidths:
+            '["Artifact"]': 220
+            '["Snippet"]': 320
+            '["Replacement"]': 320
+          columnTypeOverrides:
+            - id: 1
+              fields: ["Artifact"]
+              value: markdown
+      davis:
+        enabled: false
+        davisVisualization:
+          isAvailable: true
+
+    "8":
+      title: "Total findings per scan run (all history)"
+      type: data
+      query: |-
+        // ponytail: fixed 2-year lookback instead of a true unbounded fetch — bounds scan cost; widen if remediation tracking needs to look further back
+        fetch bizevents, from:now()-2y
+        | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
+        | sort timestamp asc
+        | fields timestamp, run = `scan.run.id`, total_findings = `scan.total_findings`
+      visualization: lineChart
+      visualizationSettings:
+        autoSelectVisualization: false
+      davis:
+        enabled: false
+        davisVisualization:
+          isAvailable: true

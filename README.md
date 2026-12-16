@@ -4,6 +4,7 @@ A collection of personal tools, integrations, and infrastructure code:
 
 - `custom_apps/` — custom Dynatrace apps
 - `custom_integrations/` — third-party API → Dynatrace polling integrations (workflow + dashboard pairs)
+- `dql_deprecation_scanner/` — workflow + dashboard pair that scans a tenant's own dashboards, notebooks, workflows, SLOs, and anomaly detectors for deprecated classic-topology DQL
 - `extensions/` — Extensions 2.0 (EF2) extensions
 - `terraform/` — infrastructure modules
 

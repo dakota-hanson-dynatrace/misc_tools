@@ -1,0 +1,142 @@
+# AI Coding Agent Instructions
+
+## Project Overview
+
+This is a Dynatrace **Workflow** (Automation Engine) + **Dashboard** pair, same shape as
+this repo's `custom_integrations/` entries, but it isn't a third-party-API integration —
+it's a tenant self-audit tool. `scanner.js` (a `dynatrace.automations:run-javascript`
+task) walks a tenant's own dashboards, notebooks, workflows, SLOs, and Davis anomaly
+detectors for deprecated classic-topology DQL (`entityName()`, `dt.entity.*`,
+`classicEntitySelector()`, and six related constructs — see the `RULES` array), and
+reports every hit as a Grail bizevent plus one run-summary bizevent, so the companion
+`findings.dashboard.yaml` can show exactly where deprecated DQL still lives before an
+upgrade. No build step, no npm install for deployment — the whole thing is `scanner.js`'s
+text pasted into the workflow YAML's `tasks.*.input.script`.
+
+Read [README.md](README.md) first for scopes, deploy steps, and known scope boundaries
+(what this deliberately does *not* catch). This file is for anyone about to *change* the
+code.
+
+## Files
+
+- `scanner.js` — the whole scanner: `RULES` (9 deprecated-construct regexes + Smartscape
+  replacement text), `walkStrings` (generic recursive string-value walker — works
+  unmodified across dashboard/notebook/workflow/settings-object shapes, no per-schema
+  parsing), four collectors (documents, workflows, SLOs, anomaly detectors), and the
+  bizevent ingest. Also embedded verbatim inside `scanner.workflow.yaml` — **the two must
+  be kept in sync by hand**; there's no build step that generates one from the other.
+- `scanner.workflow.yaml` — weekly cron (`0 6 * * 1`) + on-demand trigger, one task.
+- `findings.dashboard.yaml` — 8 tiles: markdown banner, 3 single-values, 2 bar charts, 1
+  detail table, 1 all-history trend line. "Latest run" tiles filter to
+  `sort timestamp desc | limit 1` on the summary event, not a dashboard variable — the
+  value is never meant to be user-selectable.
+- `rules.selfcheck.mjs` + `node_modules/@dynatrace-sdk/*` + `package.json` — a
+  dependency-free self-check of `RULES` (true-positive + false-positive coverage per
+  rule), runnable with plain `node rules.selfcheck.mjs`. The `node_modules` stub exists
+  only so `scanner.js`'s `import { documentsClient } from "@dynatrace-sdk/client-document"`
+  resolves under plain Node — real clients only exist inside the Dynatrace JS runtime,
+  and the stub's exports are never called by the self-check. **Committed deliberately**,
+  unlike normal `node_modules` — it's two one-line files, and without it the self-check
+  can't run with zero setup, which is the whole point of having one.
+- `README.md` — scopes, deploy steps, re-pointing at another tenant, known scope
+  boundaries, cost note.
+
+## Working with this repo
+
+```bash
+dtctl config use-context <target-context-name>
+dtctl exec function -f scanner.js --payload '{"dryRun":true}' --check-scopes   # verify scopes first
+dtctl exec function -f scanner.js --payload '{"dryRun":true}'                 # local dry-run, no ingest
+dtctl apply -f scanner.workflow.yaml --write-id --plain                       # first apply: creates + stamps id into file
+dtctl apply -f findings.dashboard.yaml --write-id --share-environment read --plain
+dtctl exec workflow <id> --wait --show-results --timeout 3m --plain
+dtctl logs workflow-execution <execution-id> --plain
+dtctl query 'fetch bizevents | filter event.provider == "dql.deprecation.scanner" | summarize count(), by:{event.type}' -o json --plain
+```
+
+If `dtctl` isn't installed/configured, load its Claude Code skill (`dtctl`) before
+touching any of this — it documents the dashboard YAML schema and the `dt-js-runtime`
+skill documents the JS sandbox (what's available, what isn't, the SDK catalog).
+
+## Gotchas already discovered the hard way (don't rediscover these)
+
+1. **`documentsClient.downloadDocumentContent` resolves to a `_Binary` wrapper whose
+   `.data` is a `ReadableStream`, not a string or Buffer.** `await raw.text()` throws
+   (`raw.text is not a function`). The fix is `await new Response(raw.data).text()`.
+2. **`listDocuments`'s `filter` expression needs single quotes, not double.**
+   `` filter: `type=="${type}"` `` fails with a token-recognition error; the DQL-ish
+   filter DSL wants `` `type=='${type}'` ``.
+3. **Concurrent bizevent ingest requests trip the platform's HTTP/2 flood guard.**
+   `Promise.all`-ing 20 individual POSTs to `/platform/classic/environment-api/v2/bizevents/ingest`
+   failed every one with `"too_many_data_frames" / detected excessive load generating
+   behavior`. Two independent fixes compound: (a) the ingest endpoint accepts a **JSON
+   array as one batched request** — confirmed each array element lands as its own
+   bizevent — so send findings as `INGEST_BATCH_SIZE`-sized array batches, not one
+   request per finding; (b) send those batches **sequentially**, not concurrently, even
+   batched. If this ever needs to scan thousands of findings, raise `INGEST_BATCH_SIZE`
+   before reintroducing any concurrency.
+4. **Bizevents ingest needs `storage:events:write`, not a `bizevents:write` scope** —
+   that scope doesn't exist. Don't go looking for one when a token is missing ingest
+   permission.
+5. **Two "anomaly detector" settings schemas exist on the same tenant; only one carries
+   DQL.** `builtin:anomaly-detection.metric-events` is the legacy static-threshold form
+   (no DQL, not scanned). `builtin:davis.anomaly-detectors` is the modern DQL-based form
+   (`analyzer.input[].value` holds raw DQL) — that's the one `ANOMALY_DETECTOR_SCHEMA`
+   points at. Verify the schema id still exists on a new tenant before trusting this
+   collector (`dtctl get settings --schema builtin:davis.anomaly-detectors -o json --plain`);
+   schema availability varies by tenant/version.
+6. **The confidence-sort rank in `findings.dashboard.yaml`'s detail table is a hardcoded
+   `if/else`, not a lookup table.** Fine as-is (only 4 fixed values: high / medium /
+   informational / n/a) — if a new confidence level is ever added to `RULES`, add a case
+   here too or it silently sorts to the bottom bucket.
+7. **A dashboard's `isPrivate: false` is necessary but not sufficient for visibility.**
+   Same gotcha documented in `../custom_integrations/oracle_fusion/AGENTS.md` — sharing
+   is a separate action (`--share-environment read`, idempotent, safe to repeat on every
+   re-apply). On the reference tenant this dashboard was shared manually instead of via
+   that flag; the flag is the documented reproducible equivalent, not independently
+   re-confirmed against that tenant's share state.
+8. **Markdown link syntax in a table cell renders as literal text unless the column is
+   declared `value: markdown`** via `visualizationSettings.table.columnTypeOverrides`.
+   The detail table's `Artifact` column needs this to make `[name](url)` clickable —
+   documented generally (not extension-specific) in this org's `dt-dashboard-design`
+   Claude Code skill after being discovered here.
+9. **Snippets for long matched strings must be centered on the regex match, not the
+   string's start.** The first version of `scanContent` always took `value.slice(0, 300)`
+   — for a long embedded script, the match could be thousands of characters past the
+   snippet's end, making the finding look unactionable/unverifiable. `snippetAround()`
+   fixes this by `exec`-ing the rule's regex and windowing `SNIPPET_RADIUS` chars on
+   either side of `match.index`.
+
+## Verification approach
+
+Unlike some sibling integrations in this repo, **this one has been fully exercised
+end-to-end against a live tenant**, not just verified via `dtctl verify query` / schema
+round-tripping:
+
+- `node rules.selfcheck.mjs` — all 9 rules, true-positive + false-positive coverage,
+  passes.
+- `dtctl exec function -f scanner.js --payload '{"dryRun":true}'` run directly against a
+  live tenant — found genuine, hand-verified findings (checked full match context for
+  several, including one truncated-snippet case that led to gotcha #9) with zero false
+  positives across all 9 rules.
+- Real (non-dry) run — confirmed batched bizevent ingest lands correctly in Grail
+  (`fetch bizevents | summarize count(), by:{event.type}` matched the in-process finding
+  count exactly).
+- `scanner.workflow.yaml` applied and triggered via `dtctl exec workflow ... --wait
+  --show-results`, execution reached `SUCCESS`, and the resulting bizevents showed up as
+  a distinct, later `scan.run.id` — confirming it works as an actual deployed workflow
+  task, not just via `dtctl exec function`.
+- `findings.dashboard.yaml` applied, and every tile's DQL re-run directly via `dtctl
+  query` against live data before and after the workflow-triggered run, confirming the
+  "latest run" tiles track the newest run automatically.
+
+## Where to pick this up
+
+- Legacy SLO entity-selector syntax (`type("SERVICE"),tag("foo")` on
+  `builtin:monitoring.slo` objects) is a known gap — it's a different, older selector
+  language than the DQL constructs `RULES` targets. If a customer needs that covered too,
+  it needs its own rule family, not a regex added to the existing `RULES` array.
+- `scanner.js` is duplicated by hand into `scanner.workflow.yaml`'s `input.script`. If
+  this project grows, consider a small build step that generates the workflow YAML from
+  `scanner.js` rather than keeping both in sync manually — not done here because at one
+  file's size it would be more code than the problem it solves.

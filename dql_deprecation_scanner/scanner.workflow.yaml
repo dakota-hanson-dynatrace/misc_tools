@@ -1,0 +1,433 @@
+title: "DQL Deprecation Scanner"
+description: "Scans dashboards, notebooks, workflows, SLOs and Davis anomaly detectors for deprecated classic-topology DQL constructs (entityName(), dt.entity.*, classicEntitySelector(), etc.) and reports findings as bizevents for the companion 'Deprecated DQL Usage' dashboard. See README.md for scopes and deploy steps."
+isPrivate: false
+schemaVersion: 4
+trigger:
+  schedule:
+    isActive: true
+    trigger:
+      type: cron
+      cron: "0 6 * * 1"
+    timezone: UTC
+triggerType: Schedule
+type: STANDARD
+hourlyExecutionLimit: 10
+tasks:
+  scan_dql_deprecation:
+    action: dynatrace.automations:run-javascript
+    description: "Runs scanner.js: walks dashboards/notebooks/workflows/SLOs/anomaly-detectors for deprecated DQL and ingests one bizevent per finding plus a run summary."
+    input:
+      script: |
+        // Deprecated-DQL usage scanner.
+        // Walks dashboards, notebooks, workflows, SLOs and Davis anomaly detectors for
+        // classic-topology DQL constructs (entityName(), dt.entity.*, etc.) that are
+        // deprecated in favor of Smartscape on Grail, and reports findings.
+        //
+        // ponytail: single file, no framework. Run standalone via
+        //   dtctl exec function -f scanner.js --payload '{"dryRun":true}'
+        // before it is ever wrapped into a workflow task.
+
+        import { documentsClient } from "@dynatrace-sdk/client-document";
+        import { workflowsClient } from "@dynatrace-sdk/client-automation";
+
+        // ---------------------------------------------------------------------------
+        // Ruleset: deprecated construct -> Smartscape replacement.
+        // Order matters only for readability; each rule is tested independently.
+        // ---------------------------------------------------------------------------
+        export const RULES = [
+          {
+            id: "entityName",
+            label: "entityName()",
+            // function call form only — avoids matching the unrelated word "entityName" in prose
+            regex: /\bentityName\s*\(/,
+            confidence: "high",
+            replacement: "Use `name` when querying Smartscape nodes directly, or getNodeName(id) in signal/edge queries.",
+          },
+          {
+            id: "entityAttr",
+            label: "entityAttr()",
+            regex: /\bentityAttr\s*\(/,
+            confidence: "high",
+            replacement: "Use a direct Smartscape node field, or getNodeField(id, \"field\").",
+          },
+          {
+            id: "classicEntitySelector",
+            label: "classicEntitySelector()",
+            regex: /\bclassicEntitySelector\s*\(/,
+            confidence: "high",
+            replacement: "Convert selector filters to Smartscape node filters; replace fromRelationship/toRelationship with traverse.",
+          },
+          {
+            id: "dt.entity",
+            label: "dt.entity.* (classic entity type)",
+            // dt.entity.<word>, optionally backtick-quoted, as a dimension/fetch source
+            regex: /`?dt\.entity\.[a-zA-Z_][a-zA-Z0-9_]*`?/,
+            confidence: "high",
+            replacement: "Use smartscapeNodes <TYPE> for pure entity lists, or dt.smartscape.* dimensions in signal queries.",
+          },
+          {
+            id: "classicRelationshipField",
+            label: "classic relationship field (belongs_to[...]/runs[...]/instance_of[...]/clustered_by[...])",
+            regex: /\b(belongs_to|runs|instance_of|clustered_by)\s*\[/,
+            confidence: "medium",
+            replacement: "Use traverse, smartscapeEdges, or references[...] (static edges only).",
+          },
+          {
+            id: "eventParallelArrays",
+            label: "affected_entity_ids/types or related_entity_ids/types",
+            regex: /\b(affected|related)_entity_(ids|types)\b/,
+            confidence: "high",
+            replacement: "Use smartscape.affected_entities / smartscape.related_entities (record[] with id, type, name).",
+          },
+          {
+            id: "oldSmartscapeIdArrays",
+            label: "smartscape.affected_entity.ids/.types or smartscape.related_entity.ids/.types",
+            regex: /\bsmartscape\.(affected|related)_entity\.(ids|types)\b/,
+            confidence: "high",
+            replacement: "Use the newer smartscape.affected_entities / smartscape.related_entities record array.",
+          },
+          {
+            id: "dtSourceEntityType",
+            label: "dt.source_entity.type",
+            regex: /\bdt\.source_entity\.type\b/,
+            confidence: "high",
+            replacement: "Use dt.smartscape_source.type.",
+          },
+          {
+            id: "idClassicOutput",
+            label: "id_classic used outside a smartscapeNodes lookup predicate",
+            // flag id_classic generally; it's only valid inside a `smartscapeNodes ... filter in(id_classic, ...)` lookup
+            regex: /\bid_classic\b/,
+            confidence: "informational",
+            replacement: "id_classic is a temporary migration aid: valid only inside a smartscapeNodes lookup predicate, not as an output/join field.",
+          },
+        ];
+
+        // Fields deliberately NOT flagged (false-positive risk), documented for reviewers:
+        //   entity.name / entityId as plain output aliases — these are legitimate in
+        //   already-migrated queries, e.g. `fields entity.name = name`.
+
+        /**
+         * Recursively walk every string value in an arbitrary JS object/array,
+         * yielding {path, value} pairs. `path` is a human-readable breadcrumb
+         * (e.g. "tiles.3.query") used to locate the finding later.
+         */
+        export function* walkStrings(node, path = "") {
+          if (node == null) return;
+          if (typeof node === "string") {
+            yield { path, value: node };
+            return;
+          }
+          if (Array.isArray(node)) {
+            for (let i = 0; i < node.length; i++) {
+              yield* walkStrings(node[i], path ? `${path}[${i}]` : `[${i}]`);
+            }
+            return;
+          }
+          if (typeof node === "object") {
+            for (const key of Object.keys(node)) {
+              yield* walkStrings(node[key], path ? `${path}.${key}` : key);
+            }
+          }
+        }
+
+        /** Walk the nearest-title helper: looks for a `title`/`name` sibling near a given path's root segment. */
+        function nearestLabel(rootObj, path) {
+          // best-effort: look at top-level title/name/summary fields of the artifact itself
+          return rootObj.title || rootObj.name || rootObj.summary || rootObj.displayName || null;
+        }
+
+        const SNIPPET_RADIUS = 150;
+
+        /** Trim a long string to a window centered on the regex's first match, not the string's start. */
+        function snippetAround(value, regex) {
+          if (value.length <= SNIPPET_RADIUS * 2) return value;
+          const m = regex.exec(value);
+          const matchIdx = m ? m.index : 0;
+          const start = Math.max(0, matchIdx - SNIPPET_RADIUS);
+          const end = Math.min(value.length, matchIdx + SNIPPET_RADIUS);
+          return (start > 0 ? "…" : "") + value.slice(start, end) + (end < value.length ? "…" : "");
+        }
+
+        /**
+         * Scan one parsed artifact's content object against RULES.
+         * Returns an array of findings (deduped by rule+path within this artifact).
+         */
+        export function scanContent(content, artifact) {
+          const findings = [];
+          const seen = new Set();
+          for (const { path, value } of walkStrings(content)) {
+            for (const rule of RULES) {
+              if (rule.regex.test(value)) {
+                const key = `${rule.id}::${path}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                findings.push({
+                  artifactType: artifact.type,
+                  artifactId: artifact.id,
+                  artifactName: artifact.name || nearestLabel(content, path) || artifact.id,
+                  owner: artifact.owner || null,
+                  location: path,
+                  ruleId: rule.id,
+                  ruleLabel: rule.label,
+                  confidence: rule.confidence,
+                  snippet: snippetAround(value, rule.regex),
+                  replacement: rule.replacement,
+                  deepLink: artifact.deepLink || null,
+                });
+              }
+            }
+          }
+          return findings;
+        }
+
+        function deepLinkFor(type, id) {
+          switch (type) {
+            case "dashboard":
+              return `/ui/apps/dynatrace.dashboards/dashboard/${id}`;
+            case "notebook":
+              return `/ui/apps/dynatrace.notebooks/notebook/${id}`;
+            case "workflow":
+              return `/ui/apps/dynatrace.automations/workflows/${id}`;
+            case "slo":
+              return `/ui/apps/dynatrace.slo/slos`;
+            case "anomaly-detector":
+              return `/ui/intent/dynatrace.davis.anomalydetection/open_anomaly_detector_schema#%7B%22dt.settings.object_id%22%3A%22${id}%22%2C%22dt.settings.schema_id%22%3A%22builtin%3Adavis.anomaly-detectors%22%7D`;
+            default:
+              return null;
+          }
+        }
+
+        /** Collector: dashboards + notebooks via the Document service (admin access = all owners). */
+        async function collectDocumentFindings(type) {
+          const findings = [];
+          let documents;
+          try {
+            documents = await documentsClient.listDocuments({
+              filter: `type=='${type}'`,
+              "admin-access": true,
+            });
+          } catch (err) {
+            return { findings, error: `listDocuments(${type}): ${err?.message || err}` };
+          }
+
+          for (const doc of documents.documents || []) {
+            let content;
+            try {
+              const raw = await documentsClient.downloadDocumentContent({
+                id: doc.id,
+                "admin-access": true,
+              });
+              // downloadDocumentContent resolves to a _Binary wrapper whose `.data` is a
+              // ReadableStream, not a string/Buffer — Response(...).text() drains it.
+              const text = await new Response(raw.data).text();
+              content = JSON.parse(text);
+            } catch (err) {
+              findings.push({
+                artifactType: type,
+                artifactId: doc.id,
+                artifactName: doc.name,
+                owner: doc.owner || null,
+                location: "(content fetch failed)",
+                ruleId: "scanError",
+                ruleLabel: "scan error",
+                confidence: "n/a",
+                snippet: String(err?.message || err).slice(0, 300),
+                replacement: "",
+                deepLink: deepLinkFor(type, doc.id),
+              });
+              continue;
+            }
+
+            const artifactMeta = {
+              type,
+              id: doc.id,
+              name: doc.name,
+              owner: doc.owner,
+              deepLink: deepLinkFor(type, doc.id),
+            };
+            findings.push(...scanContent(content, artifactMeta));
+          }
+          return { findings };
+        }
+
+        /** Collector: workflows via the Automation API. getWorkflows already inlines `tasks`. */
+        async function collectWorkflowFindings() {
+          const findings = [];
+          let list;
+          try {
+            list = await workflowsClient.getWorkflows({});
+          } catch (err) {
+            return { findings, error: `getWorkflows: ${err?.message || err}` };
+          }
+          for (const w of list.results || []) {
+            const artifactMeta = {
+              type: "workflow",
+              id: w.id,
+              name: w.title,
+              owner: w.owner || null,
+              deepLink: deepLinkFor("workflow", w.id),
+            };
+            // scan task definitions only (not the whole workflow — avoids noise from
+            // unrelated metadata fields like modificationInfo timestamps)
+            findings.push(...scanContent(w.tasks || {}, artifactMeta));
+          }
+          return { findings };
+        }
+
+        /**
+         * Collector: settings-schema-backed config (SLOs, Davis anomaly detectors).
+         * Generic over schema id since both are plain settings objects with DQL-ish
+         * strings nested somewhere in `value`.
+         */
+        async function collectSettingsFindings(schemaId, artifactType) {
+          const findings = [];
+          let objects;
+          try {
+            const res = await fetch(
+              `/platform/classic/environment-api/v2/settings/objects?schemaIds=${encodeURIComponent(schemaId)}&fields=objectId,value,summary`
+            );
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const body = await res.json();
+            objects = body.items || [];
+          } catch (err) {
+            return { findings, error: `settings(${schemaId}): ${err?.message || err}` };
+          }
+          for (const obj of objects) {
+            const artifactMeta = {
+              type: artifactType,
+              id: obj.objectId,
+              name: obj.summary || obj.objectId,
+              owner: null,
+              deepLink: deepLinkFor(artifactType, obj.objectId),
+            };
+            findings.push(...scanContent(obj.value || {}, artifactMeta));
+          }
+          return { findings };
+        }
+
+        const SLO_SCHEMA = "builtin:monitoring.slo";
+        const ANOMALY_DETECTOR_SCHEMA = "builtin:davis.anomaly-detectors"; // DQL-based detectors only;
+        // builtin:anomaly-detection.metric-events (legacy static-threshold events) carries no DQL.
+
+        const BIZEVENT_PROVIDER = "dql.deprecation.scanner";
+        const INGEST_PATH = "/platform/classic/environment-api/v2/bizevents/ingest";
+        // The ingest endpoint accepts a JSON array as one batched request (confirmed: each array
+        // element lands as its own bizevent). Keep batches well under the 5 MB/request limit.
+        // ponytail: batches are sent one at a time, not concurrently — concurrent requests tripped
+        // the platform's HTTP/2 flood guard ("too_many_data_frames") during testing. If this ever
+        // needs to scan thousands of findings, raise BATCH_SIZE before adding concurrency back.
+        const INGEST_BATCH_SIZE = 50;
+
+        async function ingestBatch(events) {
+          const res = await fetch(INGEST_PATH, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(events),
+          });
+          if (!res.ok) {
+            throw new Error(`bizevent batch ingest failed: HTTP ${res.status} ${await res.text()}`);
+          }
+        }
+
+        function findingToEvent(runId, f) {
+          return {
+            "event.provider": BIZEVENT_PROVIDER,
+            "event.type": "dql_deprecation_finding",
+            "scan.run.id": runId,
+            "artifact.type": f.artifactType,
+            "artifact.id": f.artifactId,
+            "artifact.name": f.artifactName,
+            "artifact.owner": f.owner,
+            "artifact.deep_link": f.deepLink,
+            "finding.location": f.location,
+            "finding.rule_id": f.ruleId,
+            "finding.rule_label": f.ruleLabel,
+            "finding.confidence": f.confidence,
+            "finding.snippet": f.snippet,
+            "finding.replacement": f.replacement,
+          };
+        }
+
+        /** Ingest every finding plus one run-summary event. Errors are collected, not thrown — a
+         *  partial ingest failure shouldn't hide the findings already computed. Batches are sent
+         *  sequentially (see INGEST_BATCH_SIZE note). */
+        async function ingestFindings(runId, findings, summary) {
+          const errors = [];
+          const events = findings.map((f) => findingToEvent(runId, f));
+          for (let i = 0; i < events.length; i += INGEST_BATCH_SIZE) {
+            const batch = events.slice(i, i + INGEST_BATCH_SIZE);
+            try {
+              await ingestBatch(batch);
+            } catch (err) {
+              errors.push(String(err?.message || err));
+            }
+          }
+          try {
+            await ingestBatch([
+              {
+                "event.provider": BIZEVENT_PROVIDER,
+                "event.type": "dql_deprecation_scan_summary",
+                "scan.run.id": runId,
+                "scan.total_findings": summary.totalFindings,
+                "scan.artifacts_affected": summary.artifactsAffected,
+                "scan.collector_errors": summary.errors.length,
+              },
+            ]);
+          } catch (err) {
+            errors.push(String(err?.message || err));
+          }
+          return errors;
+        }
+
+        export async function runScan({ dryRun = false } = {}) {
+          const runId = new Date().toISOString();
+          const allFindings = [];
+          const errors = [];
+
+          for (const type of ["dashboard", "notebook"]) {
+            const { findings, error } = await collectDocumentFindings(type);
+            allFindings.push(...findings);
+            if (error) errors.push(error);
+          }
+
+          {
+            const { findings, error } = await collectWorkflowFindings();
+            allFindings.push(...findings);
+            if (error) errors.push(error);
+          }
+
+          {
+            const { findings, error } = await collectSettingsFindings(SLO_SCHEMA, "slo");
+            allFindings.push(...findings);
+            if (error) errors.push(error);
+          }
+
+          {
+            const { findings, error } = await collectSettingsFindings(ANOMALY_DETECTOR_SCHEMA, "anomaly-detector");
+            allFindings.push(...findings);
+            if (error) errors.push(error);
+          }
+
+          const summary = {
+            runId,
+            dryRun,
+            totalFindings: allFindings.length,
+            artifactsAffected: new Set(allFindings.map((f) => `${f.artifactType}:${f.artifactId}`)).size,
+            findings: allFindings,
+            errors,
+          };
+
+          if (!dryRun) {
+            const ingestErrors = await ingestFindings(runId, allFindings, summary);
+            summary.ingestErrors = ingestErrors;
+          }
+
+          return summary;
+        }
+
+        export default async function (payload) {
+          const result = await runScan(payload || {});
+          return result;
+        }
+
