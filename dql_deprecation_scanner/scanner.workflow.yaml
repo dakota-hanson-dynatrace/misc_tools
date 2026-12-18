@@ -31,6 +31,7 @@ tasks:
         import { workflowsClient } from "@dynatrace-sdk/client-automation";
         import { usersAndGroupsClient } from "@dynatrace-sdk/client-iam";
         import { getEnvironmentId } from "@dynatrace-sdk/app-environment";
+        import { queryExecutionClient } from "@dynatrace-sdk/client-query";
 
         // Sentinel that appears in the scanner's own workflow (its script) and its findings
         // dashboard (the tile filters), and in no legitimate customer artifact. Used both as the
@@ -206,6 +207,8 @@ tasks:
               return `/ui/apps/dynatrace.automations/workflows/${id}`;
             case "slo":
               return `/ui/apps/dynatrace.slo/slos`;
+            case "custom-app":
+              return `/ui/apps/${id}`;
             case "anomaly-detector":
               return `/ui/intent/dynatrace.davis.anomalydetection/open_anomaly_detector_schema#%7B%22dt.settings.object_id%22%3A%22${id}%22%2C%22dt.settings.schema_id%22%3A%22builtin%3Adavis.anomaly-detectors%22%7D`;
             default:
@@ -366,6 +369,70 @@ tasks:
           return { findings, errors };
         }
 
+        // Custom-app DQL lives in bundled JS that no API exposes, so scan the queries apps actually ran.
+        // shortcut: sees only queries executed in the lookback window (a code path nobody ran is
+        // invisible) and caps at 5000 distinct app+query pairs; upgrade path is a source scan of the app.
+        const CUSTOM_APP_QUERY = `fetch dt.system.query_executions, from:now()-35d
+        | filter isNotNull(client.application_context) and not startsWith(client.application_context, "dynatrace.")
+        | filter contains(query_string, "entityName") or contains(query_string, "entityAttr")
+            or contains(query_string, "classicEntitySelector") or contains(query_string, "dt.entity.")
+            or contains(query_string, "_entity_") or contains(query_string, "_entity.")
+            or contains(query_string, "[") or contains(query_string, "dt.source_entity")
+            or contains(query_string, "id_classic")
+        | summarize runs = count(), by: {app = client.application_context, query_string}
+        | sort runs desc
+        | limit 5000`;
+
+        /** Collector: custom (non-dynatrace.*) apps, from executed-query history in Grail. The cheap
+         *  contains() prefilter is a superset of RULES; scanContent stays the one matcher. */
+        async function collectCustomAppFindings() {
+          const findings = [];
+          const errors = [];
+          let records;
+          try {
+            const start = await queryExecutionClient.queryExecute({
+              body: { query: CUSTOM_APP_QUERY, requestTimeoutMilliseconds: 60000, maxResultRecords: 5000 },
+            });
+            let resp = start;
+            // QueryPollResponse has no requestToken: keep the one from queryExecute.
+            if (start.state === "RUNNING" && start.requestToken) {
+              do {
+                resp = await queryExecutionClient.queryPoll({ requestToken: start.requestToken });
+              } while (resp.state === "RUNNING");
+            }
+            if (resp.state !== "SUCCEEDED") throw new Error(`query state ${resp.state}`);
+            records = resp.result?.records || [];
+          } catch (err) {
+            return { findings, errors: [`customApps(query_executions): ${err?.message || err}`] };
+          }
+
+          const names = {};
+          try {
+            const res = await fetch("/platform/app-engine/registry/v1/apps");
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            for (const a of (await res.json()).apps || []) names[a.id] = a.name;
+          } catch (err) {
+            errors.push(`customApps(app names): ${err?.message || err}`); // ids are shown instead
+          }
+
+          const byApp = {};
+          for (const r of records) {
+            const q = r.query_string;
+            // Skip the scanner's own queries (its provider sentinel appears in them).
+            if (!r.app || typeof q !== "string" || q.includes(SELF_MARKER)) continue;
+            (byApp[r.app] ||= []).push(q);
+          }
+          for (const [app, queries] of Object.entries(byApp)) {
+            findings.push(
+              ...scanContent(
+                { queries },
+                { type: "custom-app", id: app, name: names[app] || app, owner: null, deepLink: deepLinkFor("custom-app", app) },
+              ),
+            );
+          }
+          return { findings, errors };
+        }
+
         /** Resolve owner UUIDs to "Name Surname" in place (f.ownerName). Owners the IAM lookup can't
          *  resolve are labelled rather than shown as a raw UUID: content installed by a Dynatrace app
          *  (originAppId dynatrace.*) is owned by a platform identity, anything else is a user that is
@@ -498,6 +565,12 @@ tasks:
 
           {
             const { findings, errors: collErrors } = await collectSettingsFindings(ANOMALY_DETECTOR_SCHEMA, "anomaly-detector");
+            allFindings.push(...findings);
+            errors.push(...collErrors);
+          }
+
+          {
+            const { findings, errors: collErrors } = await collectCustomAppFindings();
             allFindings.push(...findings);
             errors.push(...collErrors);
           }

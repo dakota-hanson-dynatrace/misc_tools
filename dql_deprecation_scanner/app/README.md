@@ -1,6 +1,6 @@
 # DQL Deprecation Scanner (custom app)
 
-A Dynatrace app that finds dashboards, notebooks, workflows, SLOs and Davis anomaly detectors
+A Dynatrace app that finds dashboards, notebooks, workflows, SLOs, Davis anomaly detectors and custom apps (via their executed queries)
 using deprecated classic DQL (`entityName()`, `entityAttr()`, `dt.entity.*`,
 `classicEntitySelector()` and related constructs) and shows the Smartscape replacement for each.
 
@@ -32,6 +32,7 @@ Declared in `app.config.json`:
 | `automation:workflows:read` | Workflow tasks and triggers |
 | `settings:objects:read` | Davis anomaly detectors |
 | `slo:slos:read` | Grail SLO definitions |
+| `storage:system:read` | `dt.system.query_executions`: custom apps running deprecated DQL (executed queries from the last 35 days only; owner is not available) |
 | `iam:users:read` | Owner names |
 | `storage:events:write` | Ingest findings as business events |
 | `storage:events:read`, `storage:bizevents:read`, `storage:buckets:read` | Scan history queries (without `storage:buckets:read` they return 0 rows silently) |

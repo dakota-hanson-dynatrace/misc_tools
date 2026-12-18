@@ -7,7 +7,7 @@
 // package.json setting "type":"module") let plain Node resolve those
 // imports so RULES can be checked standalone. scanner.js itself is untouched.
 import assert from "node:assert/strict";
-import { RULES } from "./scanner.js";
+import { RULES, scanContent } from "./scanner.js";
 
 // One realistic, known-deprecated snippet per rule that MUST match (true positive).
 const truePositives = [
@@ -67,5 +67,12 @@ for (const snippet of cleanSnippets) {
     );
   }
 }
+
+// Custom-app path: executed queries grouped per app go through scanContent as {queries: [...]}.
+const appFindings = scanContent(
+  { queries: ["fetch logs | limit 1", "fetch dt.entity.host | fields entityName(id)"] },
+  { type: "custom-app", id: "my.app", name: "My app" }
+);
+assert.ok(appFindings.length >= 2 && appFindings.every((f) => f.artifactType === "custom-app" && f.location === "queries[1]"));
 
 console.log(`rules.selfcheck: ${RULES.length} rules checked, all passed`);

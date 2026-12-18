@@ -3,7 +3,7 @@
 ## What this does
 
 `scanner.js` is a Dynatrace server-side JS runtime function that scans a tenant's
-dashboards, notebooks, workflows, SLOs, and Davis anomaly detectors for deprecated
+dashboards, notebooks, workflows, SLOs, Davis anomaly detectors, and custom apps (via their executed queries) for deprecated
 classic-topology DQL constructs embedded in their stored JSON/config — things like
 `entityName()`, `entityAttr()`, `classicEntitySelector()`, `dt.entity.*`, classic
 relationship bracket fields (`belongs_to[...]`, `runs[...]`, etc.), the old event
@@ -34,6 +34,7 @@ Based on what `scanner.js` actually calls:
 | `automation:workflows:read` | `workflowsClient.getWorkflows()` to read workflow task definitions |
 | `settings:objects:read` | `fetch` against `/platform/classic/environment-api/v2/settings/objects` for Davis anomaly detectors (`builtin:davis.anomaly-detectors`) |
 | `slo:slos:read` | `fetch` against `/platform/slo/v1/slos` to read Grail SLO definitions (`customSli.indicator` holds the DQL) |
+| `storage:system:read` | Query `dt.system.query_executions` to find custom apps (non-`dynatrace.*`) whose executed queries use deprecated DQL. Sees only queries that ran in the last 35 days, not app source. |
 | `iam:users:read` | Resolve dashboard/notebook/workflow owner UUIDs to names via `@dynatrace-sdk/client-iam`. Optional: without it the Owner column falls back to labels like `Inactive user (xxxxxxxx)` and `scan.collector_errors` is incremented. |
 | `storage:events:write` | Covers the bizevent ingest call to `/platform/classic/environment-api/v2/bizevents/ingest`. There is no separate `bizevents:write` scope — confirm this against the token you deploy with. |
 

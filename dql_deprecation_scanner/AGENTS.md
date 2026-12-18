@@ -169,6 +169,14 @@ skill documents the JS sandbox (what's available, what isn't, the SDK catalog).
     function takes ~35 s on ditmar and returns ~1.1 MB for 1290 findings; if a larger tenant hits the
     function timeout, split the scan per collector.
 
+19. **Custom apps are scanned from executed queries, not source.** App DQL lives in bundled JS
+    with no API, so `collectCustomAppFindings` reads `dt.system.query_executions` (35 days,
+    `client.application_context` not `dynatrace.*`, needs `storage:system:read`), prefilters with
+    `contains()`, and feeds `{queries:[...]}` per app through `scanContent` (locations look like
+    `queries[3]`). It only sees queries that ran; owner is unavailable. The first scan right after
+    a `dt-app deploy` can still run the previous function version: rerun before trusting a
+    missing collector.
+
 ## Verification approach
 
 Unlike some sibling integrations in this repo, **this one has been fully exercised

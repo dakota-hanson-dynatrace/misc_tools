@@ -3,7 +3,7 @@
   "environmentUrl": "https://mfa20993.apps.dynatrace.com/",
   "app": {
     "name": "DQL Deprecation Scanner",
-    "version": "0.1.3",
+    "version": "0.2.0",
     "description": "Find deprecated classic DQL (entityName, dt.entity.*) in your tenant.",
     "id": "my.dql.deprecation.scanner",
     "scopes": [
@@ -26,6 +26,10 @@
       {
         "name": "slo:slos:read",
         "comment": "Read Grail SLO definitions (DQL lives in customSli.indicator)"
+      },
+      {
+        "name": "storage:system:read",
+        "comment": "Read dt.system.query_executions to find custom apps running deprecated DQL"
       },
       {
         "name": "iam:users:read",
