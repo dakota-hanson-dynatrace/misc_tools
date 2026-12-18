@@ -18,10 +18,10 @@ content:
       defaultValue:
         - 3420b2ac-f1cf-4b24-b62d-61ba1ba8ed05*
       input: |
-        fetch bizevents, from:now()-180d
+        fetch bizevents, from:now()-35d
         | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
         | filter `scan.run.id` in [
-            fetch bizevents, from:now()-180d
+            fetch bizevents, from:now()-35d
             | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
             | sort timestamp desc
             | limit 1
@@ -33,9 +33,10 @@ content:
         | sort owner asc
   layouts:
     "1": { x: 0, "y": 0, w: 24, h: 4 }
-    "2": { x: 0, "y": 4, w: 8, h: 3 }
-    "3": { x: 8, "y": 4, w: 8, h: 3 }
-    "4": { x: 16, "y": 4, w: 8, h: 3 }
+    "2": { x: 0, "y": 4, w: 6, h: 3 }
+    "3": { x: 6, "y": 4, w: 6, h: 3 }
+    "4": { x: 12, "y": 4, w: 6, h: 3 }
+    "10": { x: 18, "y": 4, w: 6, h: 3 }
     "5": { x: 0, "y": 7, w: 12, h: 7 }
     "6": { x: 12, "y": 7, w: 12, h: 7 }
     "9": { x: 0, "y": 14, w: 24, h: 6 }
@@ -58,10 +59,10 @@ content:
       title: "Total findings (latest run)"
       type: data
       query: |-
-        fetch bizevents, from:now()-180d
+        fetch bizevents, from:now()-35d
         | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
         | filter `scan.run.id` in [
-            fetch bizevents, from:now()-180d
+            fetch bizevents, from:now()-35d
             | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
             | sort timestamp desc
             | limit 1
@@ -87,10 +88,10 @@ content:
       title: "Artifacts affected (latest run)"
       type: data
       query: |-
-        fetch bizevents, from:now()-180d
+        fetch bizevents, from:now()-35d
         | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
         | filter `scan.run.id` in [
-            fetch bizevents, from:now()-180d
+            fetch bizevents, from:now()-35d
             | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
             | sort timestamp desc
             | limit 1
@@ -116,10 +117,10 @@ content:
       title: "High-confidence findings (latest run)"
       type: data
       query: |-
-        fetch bizevents, from:now()-180d
+        fetch bizevents, from:now()-35d
         | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
         | filter `scan.run.id` in [
-            fetch bizevents, from:now()-180d
+            fetch bizevents, from:now()-35d
             | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
             | sort timestamp desc
             | limit 1
@@ -147,14 +148,40 @@ content:
         davisVisualization:
           isAvailable: true
 
+    "10":
+      title: "Scan errors (latest run)"
+      type: data
+      query: |-
+        fetch bizevents, from:now()-35d
+        | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
+        | sort timestamp desc
+        | limit 1
+        | fieldsAdd scan_errors = (`scan.collector_errors` + coalesce(`scan.ingest_errors`, 0)) * 1.0
+        | fields scan_errors
+      visualization: singleValue
+      visualizationSettings:
+        autoSelectVisualization: false
+        singleValue:
+          recordField: scan_errors
+          labelMode: none
+          colorThresholdTarget: background
+        coloring:
+          colorRules:
+            - { colorMode: custom-color, comparator: ">", customColor: { Default: "var(--dt-colors-charts-status-ideal-default, #2f6863)" }, field: scan_errors, value: -1 }
+            - { colorMode: custom-color, comparator: ">", customColor: { Default: "var(--dt-colors-charts-status-critical-default, #c4233b)" }, field: scan_errors, value: 0 }
+      davis:
+        enabled: false
+        davisVisualization:
+          isAvailable: true
+
     "5":
       title: "Findings by construct (latest run)"
       type: data
       query: |-
-        fetch bizevents, from:now()-180d
+        fetch bizevents, from:now()-35d
         | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
         | filter `scan.run.id` in [
-            fetch bizevents, from:now()-180d
+            fetch bizevents, from:now()-35d
             | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
             | sort timestamp desc
             | limit 1
@@ -179,10 +206,10 @@ content:
       title: "Findings by artifact type (latest run)"
       type: data
       query: |-
-        fetch bizevents, from:now()-180d
+        fetch bizevents, from:now()-35d
         | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
         | filter `scan.run.id` in [
-            fetch bizevents, from:now()-180d
+            fetch bizevents, from:now()-35d
             | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
             | sort timestamp desc
             | limit 1
@@ -207,10 +234,10 @@ content:
       title: "Findings by owner (latest run)"
       type: data
       query: |-
-        fetch bizevents, from:now()-180d
+        fetch bizevents, from:now()-35d
         | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
         | filter `scan.run.id` in [
-            fetch bizevents, from:now()-180d
+            fetch bizevents, from:now()-35d
             | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
             | sort timestamp desc
             | limit 1
@@ -234,10 +261,10 @@ content:
       title: "Findings detail (latest run)"
       type: data
       query: |-
-        fetch bizevents, from:now()-180d
+        fetch bizevents, from:now()-35d
         | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
         | filter `scan.run.id` in [
-            fetch bizevents, from:now()-180d
+            fetch bizevents, from:now()-35d
             | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
             | sort timestamp desc
             | limit 1
@@ -279,11 +306,11 @@ content:
           isAvailable: true
 
     "8":
-      title: "Total findings per scan run (all history)"
+      title: "Total findings per scan run (last 35 days)"
       type: data
       query: |-
-        // ponytail: fixed 2-year lookback instead of a true unbounded fetch — bounds scan cost; widen if remediation tracking needs to look further back
-        fetch bizevents, from:now()-2y
+        // ponytail: 35d matches the default_bizevents bucket retention, so older runs don't exist; to keep a longer burn-down, extend that bucket's retention (or route these events to a custom bucket) and widen this window
+        fetch bizevents, from:now()-35d
         | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
         | sort timestamp asc
         | fields timestamp, run = `scan.run.id`, total_findings = `scan.total_findings`

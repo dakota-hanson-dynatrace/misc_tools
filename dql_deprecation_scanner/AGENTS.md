@@ -26,10 +26,13 @@ code.
   bizevent ingest. Also embedded verbatim inside `scanner.workflow.yaml` — **the two must
   be kept in sync by hand**; there's no build step that generates one from the other.
 - `scanner.workflow.yaml` — weekly cron (`0 6 * * 1`) + on-demand trigger, one task.
-- `findings.dashboard.yaml` — 8 tiles: markdown banner, 3 single-values, 2 bar charts, 1
-  detail table, 1 all-history trend line. "Latest run" tiles filter to
-  `sort timestamp desc | limit 1` on the summary event, not a dashboard variable — the
-  value is never meant to be user-selectable.
+- `findings.dashboard.yaml` — 10 tiles: markdown banner, 4 single-values (total findings,
+  artifacts affected, high-confidence, scan errors), 3 bar charts (construct, artifact type,
+  owner), 1 detail table, 1 per-run trend line, plus a multi-select `Owner` variable that
+  filters every tile reading finding events. "Latest run" tiles pick the run via a
+  `scan.run.id in [<newest summary event>]` subquery, not a variable — the run is never meant
+  to be user-selectable. The trend and scan-errors tiles read summary events, so the Owner
+  variable does not filter them.
 - `rules.selfcheck.mjs` + `node_modules/@dynatrace-sdk/*` + `package.json` — a
   dependency-free self-check of `RULES` (true-positive + false-positive coverage per
   rule), runnable with plain `node rules.selfcheck.mjs`. The `node_modules` stub exists
@@ -145,6 +148,12 @@ skill documents the JS sandbox (what's available, what isn't, the SDK catalog).
     UUIDs: `Dynatrace (built-in app)` when `originAppId` starts with `dynatrace.` (platform
     identity, ~63% of ditmar findings), else `Inactive user (xxxxxxxx)`. Anomaly detectors expose
     no owner either. The dashboard Owner column is `coalesce(artifact.owner_name, artifact.owner)`.
+
+17. **Bizevent retention is 35 days, not "all history".** The events land in `default_bizevents`
+    (`retentionDays: 35` on ditmar), so every tile looks back `now()-35d` (a weekly scan always
+    leaves its latest run in that window) and the trend tile shows about five runs. A 2-year
+    lookback returned the same five points but scanned ~1.3 GB. A longer burn-down needs a
+    longer-retention bucket first, then wider `from:` windows.
 
 ## Verification approach
 

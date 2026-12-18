@@ -91,6 +91,14 @@ relying on that collector:
 dtctl get settings --schema builtin:davis.anomaly-detectors -o json --plain
 ```
 
+## Data retention
+
+Findings and run summaries are bizevents, which land in `default_bizevents` (35 days by default),
+so the dashboard looks back 35 days and the per-run trend tile shows at most that many runs
+(about five on the weekly schedule). To keep a longer burn-down, extend that bucket's retention
+or route `event.provider == "dql.deprecation.scanner"` to a custom bucket, then widen the
+`from:now()-35d` windows in `findings.dashboard.yaml`.
+
 ## Known scope boundaries
 
 Be aware of what this scanner does **not** catch:
