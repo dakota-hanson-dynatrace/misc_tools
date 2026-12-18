@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useDql } from "@dynatrace-sdk/react-hooks";
 import { Flex } from "@dynatrace/strato-components/layouts";
-import { Heading, Paragraph, Text } from "@dynatrace/strato-components/typography";
+import { ExternalLink, Heading, Paragraph, Text } from "@dynatrace/strato-components/typography";
 import { Button } from "@dynatrace/strato-components/buttons";
 import { FormField, Label, Select } from "@dynatrace/strato-components/forms";
 import { DataTable } from "@dynatrace/strato-components/tables";
 import type { DataTableColumnDef } from "@dynatrace/strato-components/tables";
-import { CategoricalBarChart } from "@dynatrace/strato-components/charts";
+import { CategoricalBarChart, TimeseriesChart } from "@dynatrace/strato-components/charts";
 import Colors from "@dynatrace/strato-design-tokens/colors";
 import { Kpi } from "../components/Kpi";
 import { useScan } from "../hooks/useScan";
@@ -161,26 +161,26 @@ export const Findings = () => {
         accessor: "artifactName",
         cell: ({ rowData }: { rowData: Finding }) =>
           rowData.deepLink ? (
-            <a href={rowData.deepLink} target="_blank" rel="noreferrer">
-              {rowData.artifactName}
-            </a>
+            <ExternalLink href={rowData.deepLink}>{rowData.artifactName}</ExternalLink>
           ) : (
             <Text>{rowData.artifactName}</Text>
           ),
       },
-      { id: "type", header: "Type", accessor: "artifactType" },
-      { id: "owner", header: "Owner", accessor: "owner" },
-      { id: "construct", header: "Construct", accessor: "ruleLabel" },
-      { id: "confidence", header: "Confidence", accessor: "confidence" },
-      { id: "location", header: "Location", accessor: "location" },
-      { id: "snippet", header: "Snippet", accessor: "snippet" },
-      { id: "replacement", header: "Replacement", accessor: "replacement" },
+      { id: "type", header: "Type", accessor: "artifactType", width: 100 },
+      { id: "owner", header: "Owner", accessor: "owner", width: 190 },
+      { id: "construct", header: "Construct", accessor: "ruleLabel", width: 220 },
+      { id: "confidence", header: "Confidence", accessor: "confidence", width: 110 },
+      { id: "location", header: "Location", accessor: "location", width: 220 },
+      { id: "snippet", header: "Snippet", accessor: "snippet", width: "2fr" },
+      { id: "replacement", header: "Replacement", accessor: "replacement", width: "2fr" },
     ],
     [],
   );
 
   const runOptions = [...runs].reverse();
-  const trend = runs.map((r) => ({ category: r.timestamp.slice(0, 16).replace("T", " "), value: r.total }));
+  const trend = [
+    { name: "Findings", datapoints: runs.map((r) => ({ start: new Date(r.timestamp), value: r.total })) },
+  ];
   const loading = findingsDql.isLoading && !showingLive;
 
   return (
@@ -264,23 +264,29 @@ export const Findings = () => {
       <Flex gap={16} flexWrap="wrap">
         <Flex flexDirection="column" style={{ flex: 1, minWidth: 320 }}>
           <Heading level={3}>Findings by construct</Heading>
-          <CategoricalBarChart data={countBy(rows, (f) => f.ruleLabel)} layout="horizontal" />
+          <CategoricalBarChart data={countBy(rows, (f) => f.ruleLabel)} layout="horizontal" colorPaletteMode="multi-color">
+            <CategoricalBarChart.Legend hidden />
+          </CategoricalBarChart>
         </Flex>
         <Flex flexDirection="column" style={{ flex: 1, minWidth: 320 }}>
           <Heading level={3}>Findings by owner</Heading>
-          <CategoricalBarChart data={countBy(rows, (f) => f.owner)} layout="horizontal" />
+          <CategoricalBarChart data={countBy(rows, (f) => f.owner)} layout="horizontal" colorPaletteMode="multi-color">
+            <CategoricalBarChart.Legend hidden />
+          </CategoricalBarChart>
         </Flex>
         <Flex flexDirection="column" style={{ flex: 1, minWidth: 320 }}>
           <Heading level={3}>Findings per scan run (last 35 days)</Heading>
-          {trend.length ? (
-            <CategoricalBarChart data={trend} />
+          {runs.length ? (
+            <TimeseriesChart data={trend} variant="line" gapPolicy="connect">
+              <TimeseriesChart.Legend hidden />
+            </TimeseriesChart>
           ) : (
             <Paragraph>No earlier runs recorded yet.</Paragraph>
           )}
         </Flex>
       </Flex>
 
-      <DataTable data={rows} columns={columns} sortable fullWidth loading={loading}>
+      <DataTable data={rows} columns={columns} sortable fullWidth loading={loading} lineWrap={{ snippet: true, replacement: true, location: true }}>
         <DataTable.Pagination defaultPageSize={25} />
         <DataTable.EmptyState>
           {allRows.length ? "No findings match the filters." : 'No scan data yet. Click "Run scan".'}
