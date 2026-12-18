@@ -15,8 +15,9 @@ content:
     "4": { x: 16, "y": 4, w: 8, h: 3 }
     "5": { x: 0, "y": 7, w: 12, h: 7 }
     "6": { x: 12, "y": 7, w: 12, h: 7 }
-    "7": { x: 0, "y": 14, w: 24, h: 9 }
-    "8": { x: 0, "y": 23, w: 24, h: 6 }
+    "9": { x: 0, "y": 14, w: 24, h: 6 }
+    "7": { x: 0, "y": 20, w: 24, h: 9 }
+    "8": { x: 0, "y": 29, w: 24, h: 6 }
   tiles:
     "1":
       title: ""
@@ -157,6 +158,32 @@ content:
         davisVisualization:
           isAvailable: true
 
+    "9":
+      title: "Findings by owner (latest run)"
+      type: data
+      query: |-
+        fetch bizevents, from:now()-180d
+        | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_finding"
+        | filter `scan.run.id` in [
+            fetch bizevents, from:now()-180d
+            | filter event.provider == "dql.deprecation.scanner" and event.type == "dql_deprecation_scan_summary"
+            | sort timestamp desc
+            | limit 1
+            | fields `scan.run.id`
+          ]
+        | fieldsAdd owner = coalesce(`artifact.owner_name`, `artifact.owner`, "(no owner)")
+        | summarize findings = count(), artifacts = countDistinct(`artifact.id`), by: { owner }
+        | sort findings desc
+      visualization: categoricalBarChart
+      visualizationSettings:
+        autoSelectVisualization: false
+        chartSettings:
+          legend:
+            hidden: true
+      davis:
+        enabled: false
+        davisVisualization:
+          isAvailable: true
     "7":
       title: "Findings detail (latest run)"
       type: data
