@@ -133,6 +133,18 @@ skill documents the JS sandbox (what's available, what isn't, the SDK catalog).
     `dryRun` under your token can read more artifacts than the scheduled run if the owner
     lacks `document:documents:admin`. The gap surfaces as `scan.collector_errors > 0` on the
     summary bizevent, not as a hard failure.
+15. **SLOs live in the SLO service, not the `builtin:monitoring.slo` schema.** That schema holds
+    only legacy metric-expression SLOs (no DQL). Grail SLOs come from `/platform/slo/v1/slos`
+    (`slo:slos:read`) with the DQL in `customSli.indicator`; template SLOs have no `customSli`
+    and are skipped. Pagination uses kebab-case `page-key` (the opposite of Documents'
+    camelCase `pageKey`; the wrong one is silently ignored). The key carries `page-size`, so
+    send it alone. SLOs expose no owner.
+16. **Owner names need `getActiveUsersForOrganizationalLevelPost` with a bare UUID array body**
+    (`body: [uuid, ...]`; `{uuids}`/`{uuid}`/`{userUuids}` objects all 400). `levelId` comes from
+    `getEnvironmentId()`. Only active users resolve. Unresolved owners are labelled, not shown as
+    UUIDs: `Dynatrace (built-in app)` when `originAppId` starts with `dynatrace.` (platform
+    identity, ~63% of ditmar findings), else `Inactive user (xxxxxxxx)`. Anomaly detectors expose
+    no owner either. The dashboard Owner column is `coalesce(artifact.owner_name, artifact.owner)`.
 
 ## Verification approach
 
@@ -166,9 +178,9 @@ absent from the findings.
 ## Where to pick this up
 
 - Legacy SLO entity-selector syntax (`type("SERVICE"),tag("foo")` on
-  `builtin:monitoring.slo` objects) is a known gap — it's a different, older selector
-  language than the DQL constructs `RULES` targets. If a customer needs that covered too,
-  it needs its own rule family, not a regex added to the existing `RULES` array.
+  `builtin:monitoring.slo` objects) is not read at all now (gotcha 15). It is a different, older
+  selector language than the DQL constructs `RULES` targets. If a customer needs that covered
+  too, it needs its own collector and rule family.
 - `scanner.js` is duplicated by hand into `scanner.workflow.yaml`'s `input.script`. If
   this project grows, consider a small build step that generates the workflow YAML from
   `scanner.js` rather than keeping both in sync manually — not done here because at one

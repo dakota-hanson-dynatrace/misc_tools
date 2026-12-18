@@ -9,6 +9,8 @@
 
 import { documentsClient } from "@dynatrace-sdk/client-document";
 import { workflowsClient } from "@dynatrace-sdk/client-automation";
+import { usersAndGroupsClient } from "@dynatrace-sdk/client-iam";
+import { getEnvironmentId } from "@dynatrace-sdk/app-environment";
 
 // Sentinel that appears in the scanner's own workflow (its script) and its findings
 // dashboard (the tile filters), and in no legitimate customer artifact. Used both as the
@@ -159,6 +161,7 @@ export function scanContent(content, artifact) {
           artifactId: artifact.id,
           artifactName: artifact.name || nearestLabel(content, path) || artifact.id,
           owner: artifact.owner || null,
+          originApp: artifact.originApp || null,
           location: path,
           ruleId: rule.id,
           ruleLabel: rule.label,
@@ -231,6 +234,7 @@ async function collectDocumentFindings(type) {
         id: doc.id,
         name: doc.name,
         owner: doc.owner,
+        originApp: doc.originAppId,
         deepLink: deepLinkFor(type, doc.id),
       };
       findings.push(...scanContent(content, artifactMeta));
@@ -266,9 +270,9 @@ async function collectWorkflowFindings() {
 }
 
 /**
- * Collector: settings-schema-backed config (SLOs, Davis anomaly detectors).
- * Generic over schema id since both are plain settings objects with DQL-ish
- * strings nested somewhere in `value`.
+ * Collector: settings-schema-backed config (Davis anomaly detectors).
+ * Generic over schema id; the objects are plain settings with DQL-ish strings
+ * nested somewhere in `value`.
  */
 async function collectSettingsFindings(schemaId, artifactType) {
   const findings = [];
@@ -305,7 +309,73 @@ async function collectSettingsFindings(schemaId, artifactType) {
   return { findings, errors };
 }
 
-const SLO_SCHEMA = "builtin:monitoring.slo";
+/** Collector: Grail SLOs via the SLO service. The legacy builtin:monitoring.slo settings schema
+ *  holds only metric-expression SLOs (no DQL), so DQL lives in `customSli.indicator` here. */
+async function collectSloFindings() {
+  const findings = [];
+  const errors = [];
+  // The SLO service paginates via kebab-case `page-key` (unlike Documents' camelCase `pageKey`;
+  // the wrong one is silently ignored). The key carries page-size, so it is sent alone.
+  let pageKey;
+  do {
+    let body;
+    try {
+      const url = pageKey
+        ? `/platform/slo/v1/slos?page-key=${encodeURIComponent(pageKey)}`
+        : "/platform/slo/v1/slos?page-size=500";
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      body = await res.json();
+    } catch (err) {
+      errors.push(`slos: ${err?.message || err}`);
+      break;
+    }
+    for (const slo of body.slos || []) {
+      if (!slo.customSli) continue; // template-based SLOs carry no DQL of their own
+      const artifactMeta = {
+        type: "slo",
+        id: slo.id,
+        name: slo.name,
+        owner: null, // the SLO API exposes no owner
+        deepLink: deepLinkFor("slo", slo.id),
+      };
+      findings.push(...scanContent({ customSli: slo.customSli }, artifactMeta));
+    }
+    pageKey = body.nextPageKey;
+  } while (pageKey);
+  return { findings, errors };
+}
+
+/** Resolve owner UUIDs to "Name Surname" in place (f.ownerName). Owners the IAM lookup can't
+ *  resolve are labelled rather than shown as a raw UUID: content installed by a Dynatrace app
+ *  (originAppId dynatrace.*) is owned by a platform identity, anything else is a user that is
+ *  no longer active. A lookup failure takes the same labels, so the column is never blank. */
+async function resolveOwnerNames(findings) {
+  const errors = [];
+  const uuids = [...new Set(findings.map((f) => f.owner).filter(Boolean))];
+  const names = {};
+  try {
+    const levelId = getEnvironmentId();
+    for (let i = 0; i < uuids.length; i += 100) {
+      // The POST body is a bare UUID array; {uuids}/{uuid} objects are rejected with 400.
+      const r = await usersAndGroupsClient.getActiveUsersForOrganizationalLevelPost({
+        levelType: "environment",
+        levelId,
+        body: uuids.slice(i, i + 100),
+      });
+      for (const u of r.results || []) names[u.uid] = `${u.name} ${u.surname}`.trim();
+    }
+  } catch (err) {
+    errors.push(`resolveOwnerNames: ${err?.message || err}`);
+  }
+  for (const f of findings) {
+    f.ownerName = !f.owner
+      ? null
+      : names[f.owner] ||
+        (f.originApp?.startsWith("dynatrace.") ? "Dynatrace (built-in app)" : `Inactive user (${f.owner.slice(0, 8)})`);
+  }
+  return errors;
+}
 const ANOMALY_DETECTOR_SCHEMA = "builtin:davis.anomaly-detectors"; // DQL-based detectors only;
 // builtin:anomaly-detection.metric-events (legacy static-threshold events) carries no DQL.
 
@@ -338,6 +408,7 @@ function findingToEvent(runId, f) {
     "artifact.id": f.artifactId,
     "artifact.name": f.artifactName,
     "artifact.owner": f.owner,
+    "artifact.owner_name": f.ownerName,
     "artifact.deep_link": f.deepLink,
     "finding.location": f.location,
     "finding.rule_id": f.ruleId,
@@ -400,7 +471,7 @@ export async function runScan({ dryRun = false } = {}) {
   }
 
   {
-    const { findings, errors: collErrors } = await collectSettingsFindings(SLO_SCHEMA, "slo");
+    const { findings, errors: collErrors } = await collectSloFindings();
     allFindings.push(...findings);
     errors.push(...collErrors);
   }
@@ -410,6 +481,8 @@ export async function runScan({ dryRun = false } = {}) {
     allFindings.push(...findings);
     errors.push(...collErrors);
   }
+
+  errors.push(...(await resolveOwnerNames(allFindings)));
 
   const summary = {
     runId,

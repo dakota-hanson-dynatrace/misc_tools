@@ -26,7 +26,9 @@ Based on what `scanner.js` actually calls:
 | `document:documents:read` | List/read dashboards and notebooks via `@dynatrace-sdk/client-document` |
 | `document:documents:admin` | `listDocuments`/`downloadDocumentContent` are called with `"admin-access": true` so the scan covers *every* user's dashboards/notebooks, not just the deploying user's |
 | `automation:workflows:read` | `workflowsClient.getWorkflows()` to read workflow task definitions |
-| `settings:objects:read` | `fetch` against `/platform/classic/environment-api/v2/settings/objects` for SLOs (`builtin:monitoring.slo`) and Davis anomaly detectors (`builtin:davis.anomaly-detectors`) |
+| `settings:objects:read` | `fetch` against `/platform/classic/environment-api/v2/settings/objects` for Davis anomaly detectors (`builtin:davis.anomaly-detectors`) |
+| `slo:slos:read` | `fetch` against `/platform/slo/v1/slos` to read Grail SLO definitions (`customSli.indicator` holds the DQL) |
+| `iam:users:read` | Resolve dashboard/notebook/workflow owner UUIDs to names via `@dynatrace-sdk/client-iam`. Optional: without it the Owner column falls back to labels like `Inactive user (xxxxxxxx)` and `scan.collector_errors` is incremented. |
 | `storage:events:write` | Covers the bizevent ingest call to `/platform/classic/environment-api/v2/bizevents/ingest`. There is no separate `bizevents:write` scope — confirm this against the token you deploy with. |
 
 Before deploying to a customer tenant, verify with:
@@ -93,9 +95,14 @@ dtctl get settings --schema builtin:davis.anomaly-detectors -o json --plain
 
 Be aware of what this scanner does **not** catch:
 
-- **Legacy SLO entity-selector mini-language** — e.g. `filter: "type(\"SERVICE\"),tag(\"foo\")"`
-  on `builtin:monitoring.slo` objects — is not flagged. It's a different, older selector
-  syntax than the DQL constructs this scanner targets.
+- **Legacy (Gen2) SLOs** in the `builtin:monitoring.slo` settings schema are not read. They
+  use metric expressions and an entity-selector mini-language (e.g.
+  `type("SERVICE"),tag("foo")`), not DQL, so there is nothing for this scanner to match.
+  Only SLOs served by the SLO service (`/platform/slo/v1/slos`) with a `customSli` are scanned.
+- **Owner names** are resolved for dashboards, notebooks and workflows only. SLOs and Davis
+  anomaly detectors expose no owner. Owners the IAM lookup can't resolve show as
+  `Dynatrace (built-in app)` (content installed by a `dynatrace.*` app) or
+  `Inactive user (xxxxxxxx)`.
 - **`builtin:anomaly-detection.metric-events`** (legacy static-threshold events) carries
   no DQL, so it isn't scanned at all.
 

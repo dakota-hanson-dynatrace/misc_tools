@@ -178,7 +178,7 @@ content:
         | sort confidence_rank asc, `artifact.type` asc
         | fields Artifact,
                  Type = `artifact.type`,
-                 Owner = `artifact.owner`,
+                 Owner = coalesce(`artifact.owner_name`, `artifact.owner`),
                  Construct = `finding.rule_label`,
                  Confidence = `finding.confidence`,
                  Location = `finding.location`,
