@@ -4,9 +4,9 @@ A Dynatrace app that finds dashboards, notebooks, workflows, SLOs, Davis anomaly
 using deprecated classic DQL (`entityName()`, `entityAttr()`, `dt.entity.*`,
 `classicEntitySelector()` and related constructs) and shows the Smartscape replacement for each.
 
-It is the interactive version of the workflow + dashboard in the parent folder and uses the same
-scan engine (`api/scanner.js` is a copy of `../scanner.js`; run `npm run sync-scanner` after
-changing the engine).
+This app is the primary way to use the scanner. The earlier workflow + dashboard version (scheduled
+weekly scan) is kept in `workflow/` as an optional add-on and shares the same scan engine
+(`api/scanner.js` is a copy of the engine; run `npm run sync-scanner` after changing it).
 
 ## What it does
 
@@ -15,11 +15,17 @@ changing the engine).
 - Every scan also ingests its findings and a run summary as business events (provider
   `dql.deprecation.scanner`, the same schema the workflow uses), so the app can reload the last run
   without rescanning, plot findings per run, and switch between earlier runs.
-- Filter by owner, artifact type, construct and confidence; export the filtered table as CSV.
+- KPI tiles (findings, artifacts affected, high confidence, scan errors), bar charts of findings by
+  construct and by owner, a stacked bar chart of artifacts affected by type for each scan run, and a
+  line chart of total findings per run.
+- Filter by owner, artifact type (dashboard, notebook, workflow, slo, anomaly-detector, custom-app),
+  construct and confidence; export the filtered table as CSV.
+- Custom apps are scanned from the DQL they actually executed in the last 35 days
+  (`dt.system.query_executions`), so a code path nobody ran is not seen. They have no owner.
 - Scan errors (artifacts that could not be read, failed ingest batches) are shown, not hidden.
 
 History lives in `default_bizevents`, which keeps 35 days by default. There is no scheduler in an
-app: history only grows when someone runs a scan. Keep the parent folder's workflow deployed if a
+app: history only grows when someone runs a scan. Deploy the optional [workflow](workflow/README.md) if a
 regular cadence matters, since both write the same events.
 
 ## Required scopes

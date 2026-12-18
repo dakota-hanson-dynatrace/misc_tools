@@ -185,17 +185,18 @@ export const Findings = () => {
   const trend = [
     { name: "Findings", datapoints: runs.map((r) => ({ start: new Date(r.timestamp), value: r.total })) },
   ];
-  // One line per artifact type: distinct artifacts affected in each run.
-  const typeTrend = useMemo(() => {
-    const byType = new Map<string, { start: Date; value: number }[]>();
+  // One stacked bar per scan run, one segment per artifact type (distinct artifacts affected).
+  // Categories (not a time axis) keep bars readable when runs are minutes or days apart.
+  const typeBars = useMemo(() => {
+    const byRun = new Map<string, { category: string; value: Record<string, number> }>();
     for (const r of (typeDql.data?.records ?? []) as Rec[]) {
-      const start = new Date(str(r?.run));
-      if (!r || Number.isNaN(start.getTime())) continue; // stray non-scan events (e.g. a test probe) have no timestamp
-      const t = str(r.type);
-      if (!byType.has(t)) byType.set(t, []);
-      byType.get(t)!.push({ start, value: num(r.artifacts) });
+      const when = new Date(str(r?.run));
+      if (!r || Number.isNaN(when.getTime())) continue; // stray non-scan events (e.g. a test probe) have no timestamp
+      const key = str(r.run);
+      if (!byRun.has(key)) byRun.set(key, { category: when.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }), value: {} });
+      byRun.get(key)!.value[str(r.type)] = num(r.artifacts);
     }
-    return [...byType].map(([name, datapoints]) => ({ name, datapoints }));
+    return [...byRun.values()];
   }, [typeDql.data]);
   const loading = findingsDql.isLoading && !showingLive;
 
@@ -205,7 +206,7 @@ export const Findings = () => {
         <Flex flexDirection="column" gap={4}>
           <Heading level={1}>Deprecated DQL usage</Heading>
           <Paragraph>
-            Dashboards, notebooks, workflows, SLOs and anomaly detectors that still use classic{" "}
+            Dashboards, notebooks, workflows, SLOs, anomaly detectors and custom apps that still use classic{" "}
             <code>entityName()</code> / <code>dt.entity.*</code> DQL, with the Smartscape replacement.
           </Paragraph>
         </Flex>
@@ -295,10 +296,8 @@ export const Findings = () => {
       <Flex gap={16} flexWrap="wrap">
         <Flex flexDirection="column" style={{ flex: 1, minWidth: 320 }}>
           <Heading level={3}>Artifacts affected by type per scan run</Heading>
-          {typeTrend.length ? (
-            <TimeseriesChart data={typeTrend} variant="bar">
-              <TimeseriesChart.Legend hidden />
-            </TimeseriesChart>
+          {typeBars.length ? (
+            <CategoricalBarChart data={typeBars} layout="vertical" groupMode="stacked" colorPaletteMode="multi-color" />
           ) : (
             <Paragraph>No earlier runs recorded yet.</Paragraph>
           )}

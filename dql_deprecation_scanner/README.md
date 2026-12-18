@@ -19,9 +19,10 @@ DQL still lives before they upgrade.
 
 ## Interactive app
 
-`app/` is a custom Dynatrace app built on the same engine: a "Run scan" button, live results in a
-filterable table, scan history from the same business events, and CSV export. Use it for point-in-time
-audits; keep the workflow + dashboard for a scheduled cadence. See [app/README.md](app/README.md).
+`app/` is a custom Dynatrace app built on the same engine and is the recommended way to use the
+scanner: a "Run scan" button, live results in a filterable table, charts, scan history from the same
+business events, and CSV export. It also scans custom apps via their executed queries. Keep this
+workflow + dashboard only if you want a scheduled cadence. See [app/README.md](app/README.md).
 
 ## Required OAuth scopes
 
