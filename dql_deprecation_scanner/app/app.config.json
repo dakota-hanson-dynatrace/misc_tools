@@ -3,7 +3,7 @@
   "environmentUrl": "https://mfa20993.apps.dynatrace.com/",
   "app": {
     "name": "DQL Deprecation Scanner",
-    "version": "0.2.0",
+    "version": "0.2.2",
     "description": "Find deprecated classic DQL (entityName, dt.entity.*) in your tenant.",
     "id": "my.dql.deprecation.scanner",
     "scopes": [

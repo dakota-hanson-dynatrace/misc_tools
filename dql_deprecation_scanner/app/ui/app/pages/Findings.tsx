@@ -10,7 +10,7 @@ import { CategoricalBarChart, TimeseriesChart } from "@dynatrace/strato-componen
 import Colors from "@dynatrace/strato-design-tokens/colors";
 import { Kpi } from "../components/Kpi";
 import { useScan } from "../hooks/useScan";
-import { findingsQuery, runsQuery } from "../lib/queries";
+import { findingsQuery, runsQuery, typeHistoryQuery } from "../lib/queries";
 import type { Finding, RunInfo } from "../types";
 
 type Rec = Record<string, unknown> | null | undefined;
@@ -89,6 +89,8 @@ export const Findings = () => {
   // Grail returns at most 1000 records unless asked; a scan can produce several thousand findings.
   const findingsDql = useDql({ query: findingsQuery(selectedRun ?? undefined), maxResultRecords: 10000 });
 
+  const typeDql = useDql({ query: typeHistoryQuery(), maxResultRecords: 10000 });
+
   const runs: RunInfo[] = useMemo(
     () =>
       ((runsDql.data?.records ?? []) as Rec[]).filter(Boolean).map((r) => ({
@@ -106,6 +108,7 @@ export const Findings = () => {
     if (!scan.live) return;
     const t = setTimeout(() => {
       void runsDql.refetch();
+      void typeDql.refetch();
       void findingsDql.refetch();
     }, 90_000);
     return () => clearTimeout(t);
@@ -182,6 +185,18 @@ export const Findings = () => {
   const trend = [
     { name: "Findings", datapoints: runs.map((r) => ({ start: new Date(r.timestamp), value: r.total })) },
   ];
+  // One line per artifact type: distinct artifacts affected in each run.
+  const typeTrend = useMemo(() => {
+    const byType = new Map<string, { start: Date; value: number }[]>();
+    for (const r of (typeDql.data?.records ?? []) as Rec[]) {
+      const start = new Date(str(r?.run));
+      if (!r || Number.isNaN(start.getTime())) continue; // stray non-scan events (e.g. a test probe) have no timestamp
+      const t = str(r.type);
+      if (!byType.has(t)) byType.set(t, []);
+      byType.get(t)!.push({ start, value: num(r.artifacts) });
+    }
+    return [...byType].map(([name, datapoints]) => ({ name, datapoints }));
+  }, [typeDql.data]);
   const loading = findingsDql.isLoading && !showingLive;
 
   return (
@@ -274,6 +289,19 @@ export const Findings = () => {
           <CategoricalBarChart data={countBy(rows, (f) => f.owner)} layout="horizontal" colorPaletteMode="multi-color">
             <CategoricalBarChart.Legend hidden />
           </CategoricalBarChart>
+        </Flex>
+      </Flex>
+
+      <Flex gap={16} flexWrap="wrap">
+        <Flex flexDirection="column" style={{ flex: 1, minWidth: 320 }}>
+          <Heading level={3}>Artifacts affected by type per scan run</Heading>
+          {typeTrend.length ? (
+            <TimeseriesChart data={typeTrend} variant="bar">
+              <TimeseriesChart.Legend hidden />
+            </TimeseriesChart>
+          ) : (
+            <Paragraph>No earlier runs recorded yet.</Paragraph>
+          )}
         </Flex>
         <Flex flexDirection="column" style={{ flex: 1, minWidth: 320 }}>
           <Heading level={3}>Findings per scan run (last 35 days)</Heading>

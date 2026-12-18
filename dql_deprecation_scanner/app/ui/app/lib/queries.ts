@@ -30,3 +30,12 @@ ${runFilter}
     replacement = \`finding.replacement\`
 | limit 10000`;
 }
+
+/** Distinct artifacts affected per artifact type for every run in the retention window. */
+export function typeHistoryQuery(): string {
+  return `fetch bizevents, ${WINDOW}
+| filter ${BASE} and event.type == "dql_deprecation_finding" and isNotNull(\`artifact.type\`)
+| summarize artifacts = countDistinctExact(\`artifact.id\`), by: {run = \`scan.run.id\`, type = \`artifact.type\`}
+| sort run asc
+| limit 10000`;
+}
