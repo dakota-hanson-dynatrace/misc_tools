@@ -159,6 +159,7 @@ export const Findings = () => {
         id: "artifact",
         header: "Artifact",
         accessor: "artifactName",
+        width: 300,
         cell: ({ rowData }: { rowData: Finding }) =>
           rowData.deepLink ? (
             <ExternalLink href={rowData.deepLink}>{rowData.artifactName}</ExternalLink>
@@ -286,7 +287,7 @@ export const Findings = () => {
         </Flex>
       </Flex>
 
-      <DataTable data={rows} columns={columns} sortable fullWidth loading={loading} lineWrap={{ snippet: true, replacement: true, location: true }}>
+      <DataTable data={rows} columns={columns} sortable fullWidth loading={loading} lineWrap={{ artifact: true, snippet: true, replacement: true, location: true }}>
         <DataTable.Pagination defaultPageSize={25} />
         <DataTable.EmptyState>
           {allRows.length ? "No findings match the filters." : 'No scan data yet. Click "Run scan".'}
