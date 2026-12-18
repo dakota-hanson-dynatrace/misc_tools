@@ -1,0 +1,56 @@
+# DQL Deprecation Scanner (custom app)
+
+A Dynatrace app that finds dashboards, notebooks, workflows, SLOs and Davis anomaly detectors
+using deprecated classic DQL (`entityName()`, `entityAttr()`, `dt.entity.*`,
+`classicEntitySelector()` and related constructs) and shows the Smartscape replacement for each.
+
+It is the interactive version of the workflow + dashboard in the parent folder and uses the same
+scan engine (`api/scanner.js` is a copy of `../scanner.js`; run `npm run sync-scanner` after
+changing the engine).
+
+## What it does
+
+- **Run scan** runs the engine as an app function as the signed-in user (about 30 s on a tenant
+  with ~240 dashboards) and shows the findings immediately.
+- Every scan also ingests its findings and a run summary as business events (provider
+  `dql.deprecation.scanner`, the same schema the workflow uses), so the app can reload the last run
+  without rescanning, plot findings per run, and switch between earlier runs.
+- Filter by owner, artifact type, construct and confidence; export the filtered table as CSV.
+- Scan errors (artifacts that could not be read, failed ingest batches) are shown, not hidden.
+
+History lives in `default_bizevents`, which keeps 35 days by default. There is no scheduler in an
+app: history only grows when someone runs a scan. Keep the parent folder's workflow deployed if a
+regular cadence matters, since both write the same events.
+
+## Required scopes
+
+Declared in `app.config.json`:
+
+| Scope | Why |
+|---|---|
+| `document:documents:read`, `document:documents:admin` | Read every user's dashboards and notebooks |
+| `automation:workflows:read` | Workflow tasks and triggers |
+| `settings:objects:read` | Davis anomaly detectors |
+| `slo:slos:read` | Grail SLO definitions |
+| `iam:users:read` | Owner names |
+| `storage:events:write` | Ingest findings as business events |
+| `storage:events:read`, `storage:bizevents:read`, `storage:buckets:read` | Scan history queries (without `storage:buckets:read` they return 0 rows silently) |
+
+Because the function runs as the viewing user, a user without document admin rights only sees
+what they can read; the scan reports errors instead of failing.
+
+## Build and deploy
+
+```bash
+npm install
+npm run lint
+npm run deploy        # needs app-engine:apps:install; bump app.version in app.config.json each time
+```
+
+Set `environmentUrl` in `app.config.json` to the target tenant first.
+
+## Notes
+
+- Grail caps query results at 1000 records unless asked; the findings query passes
+  `maxResultRecords: 10000`.
+- The app manifest `description` is limited to 80 characters.

@@ -19,6 +19,11 @@ code.
 
 ## Files
 
+- `app/` — a dt-app custom app (React + Strato UI, one `scan` app function) wrapping the same
+  engine. `app/api/scanner.js` is a **copy** of `scanner.js`; run `npm run sync-scanner` in `app/`
+  after any engine change (and re-embed the workflow YAML as before). The app function runs
+  `runScan` as the signed-in user, ingests bizevents, and returns the findings; the UI loads history
+  with `useDql`. Never commit `app/.dt-app/.tokens.json` (git-ignored).
 - `scanner.js` — the whole scanner: `RULES` (9 deprecated-construct regexes + Smartscape
   replacement text), `walkStrings` (generic recursive string-value walker — works
   unmodified across dashboard/notebook/workflow/settings-object shapes, no per-schema
@@ -154,6 +159,15 @@ skill documents the JS sandbox (what's available, what isn't, the SDK catalog).
     leaves its latest run in that window) and the trend tile shows about five runs. A 2-year
     lookback returned the same five points but scanned ~1.3 GB. A longer burn-down needs a
     longer-retention bucket first, then wider `from:` windows.
+
+18. **App-specific gotchas (dt-app).** `useDql` and `dtctl query` cap results at 1000 records
+    unless `maxResultRecords` / `--max-result-records` is set (the app silently showed 1000 of 1290
+    findings until fixed). The app manifest `description` must be 80 characters or fewer. An app
+    function called through `dtctl exec function my.dql.deprecation.scanner/scan` returns
+    `{statusCode, body: "<json string>"}` and ignores `--payload` as the function argument, so it
+    ran a non-dry scan (the UI's `functions.call(...).json()` gets the parsed body). The app
+    function takes ~35 s on ditmar and returns ~1.1 MB for 1290 findings; if a larger tenant hits the
+    function timeout, split the scan per collector.
 
 ## Verification approach
 

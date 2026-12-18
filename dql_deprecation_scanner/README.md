@@ -17,6 +17,12 @@ finding is reported as a Grail bizevent, plus one run-summary bizevent per scan,
 companion dashboard (built separately) can show the customer exactly where deprecated
 DQL still lives before they upgrade.
 
+## Interactive app
+
+`app/` is a custom Dynatrace app built on the same engine: a "Run scan" button, live results in a
+filterable table, scan history from the same business events, and CSV export. Use it for point-in-time
+audits; keep the workflow + dashboard for a scheduled cadence. See [app/README.md](app/README.md).
+
 ## Required OAuth scopes
 
 Based on what `scanner.js` actually calls:

@@ -1,0 +1,52 @@
+{
+  "$schema": "./.dt-app/app.config.schema.json",
+  "environmentUrl": "https://mfa20993.apps.dynatrace.com/",
+  "app": {
+    "name": "DQL Deprecation Scanner",
+    "version": "0.1.1",
+    "description": "Find deprecated classic DQL (entityName, dt.entity.*) in your tenant.",
+    "id": "my.dql.deprecation.scanner",
+    "scopes": [
+      {
+        "name": "document:documents:read",
+        "comment": "List and read dashboards and notebooks"
+      },
+      {
+        "name": "document:documents:admin",
+        "comment": "Scan every user's dashboards and notebooks, not just the viewer's"
+      },
+      {
+        "name": "automation:workflows:read",
+        "comment": "Read workflow task definitions and triggers"
+      },
+      {
+        "name": "settings:objects:read",
+        "comment": "Read Davis anomaly detector settings"
+      },
+      {
+        "name": "slo:slos:read",
+        "comment": "Read Grail SLO definitions (DQL lives in customSli.indicator)"
+      },
+      {
+        "name": "iam:users:read",
+        "comment": "Resolve owner UUIDs to user names"
+      },
+      {
+        "name": "storage:events:write",
+        "comment": "Ingest scan findings and run summaries as business events"
+      },
+      {
+        "name": "storage:events:read",
+        "comment": "Query scan history business events"
+      },
+      {
+        "name": "storage:bizevents:read",
+        "comment": "Query scan history business events"
+      },
+      {
+        "name": "storage:buckets:read",
+        "comment": "Required for bucket-partitioned Grail tables (silent 0 records without it)"
+      }
+    ]
+  }
+}
